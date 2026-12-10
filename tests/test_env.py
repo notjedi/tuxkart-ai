@@ -1,4 +1,5 @@
-import resource
+import os
+import subprocess
 
 import numpy as np
 import pystk
@@ -12,6 +13,16 @@ from src.utils import STK, make_env
 pytestmark = pytest.mark.slow
 ARGS = dict(track="lighthouse", kart="tux", reverse=False)
 GO = np.array([1, 0, 1, 0, 0, 0])
+
+
+@pytest.fixture(autouse=True)
+def _release_pystk():
+    """A failed test must not leave pystk initialised for the next one."""
+    yield
+    try:
+        pystk.clean()
+    except Exception:
+        pass
 
 
 def test_reset_returns_dict_obs():
@@ -45,15 +56,29 @@ def test_reset_starts_a_new_race():
     env.close()
 
 
-def test_many_resets_are_stable():  # Review Focus 3
-    env = make_env(0, "ld", {**ARGS, "track": None, "reverse": None})()
-    env.reset()
-    rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    for _ in range(10):
-        env.reset()
-        env.step(GO)
-    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss0 < 300 * 2**20  # bytes on macOS
-    env.close()
+def _rss_mb() -> float:
+    out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())])
+    return int(out) / 1024
+
+
+def test_many_resets_do_not_leak():  # Review Focus 3
+    agent = STKAgent(STK.get_graphic_config("ld"), ARGS, 0)
+    try:
+        rss = []
+        for _ in range(3):
+            for track in ("lighthouse", "zengarden", "hacienda"):  # full rebuilds
+                agent.race_args["track"] = track
+                agent.fixed_race = False
+                agent.reset()
+                agent.step(GO)
+            agent.fixed_race = True
+            for _ in range(10):  # in-place restarts
+                agent.reset()
+                agent.step(GO)
+            rss.append(_rss_mb())
+        assert rss[-1] - rss[0] < 50  # flat after the first cycle loads everything
+    finally:
+        agent.close()
 
 
 def test_vec_env_truncates_and_auto_resets():
