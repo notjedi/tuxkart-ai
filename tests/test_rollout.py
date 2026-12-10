@@ -1,0 +1,77 @@
+import numpy as np
+import pytest
+import torch
+
+from src.device import load_checkpoint
+from src.model import ActorCritic
+from src.ppo import RolloutBuffer
+from src.rollout import ObsEncoder, RolloutCollector
+from src.vae.model import SmallVAE
+
+OBS_DIM = 5 * 64 + 31
+
+
+class FakeVecEnv:
+    """2 envs; every 3rd step env 0 is cut off (truncated) and env 1 terminates; both reset."""
+
+    num_envs = 2
+
+    def reset(self):
+        self.t = 0
+        return self._obs(0)
+
+    def _obs(self, k):
+        return {"image": np.full((2, 96, 144), k, np.uint8), "state": np.full((2, 31), k, np.float32)}
+
+    def step(self, actions):
+        self.t += 1
+        done = self.t % 3 == 0
+        infos = [{"truncated": done, "terminal": False}, {"truncated": False, "terminal": done}]
+        if done:
+            for info in infos:
+                info["terminal_observation"] = {
+                    "image": np.full((96, 144), 200, np.uint8),
+                    "state": np.zeros(31, np.float32),
+                }
+        return self._obs(0 if done else self.t), np.ones(2, np.float32), np.array([done, done]), infos
+
+
+def test_collector_bootstraps_only_truncated_and_resets_stack():  # both envs done on one step
+    torch.manual_seed(0)
+    enc = ObsEncoder(SmallVAE(64), torch.device("cpu"))
+    model = ActorCritic(OBS_DIM)
+    col = RolloutCollector(FakeVecEnv(), enc, model, 5, torch.device("cpu"))
+    col.reset()
+    buf = RolloutBuffer(6, 2, OBS_DIM)
+    stats = col.collect(buf)
+    assert buf.dones[2].all() and buf.terminals[2].tolist() == [False, True]
+    assert buf.next_values[2, 0] != pytest.approx(buf.values[3, 0])  # bootstrapped from terminal obs
+    np.testing.assert_allclose(buf.next_values[:2], buf.values[1:3], rtol=1e-6)
+    z0 = enc.encode(np.zeros((1, 96, 144), np.uint8))[0]
+    np.testing.assert_allclose(buf.obs[3, 0, : 5 * 64], np.tile(z0, 5), rtol=1e-5, atol=1e-6)
+    assert len(stats) == 4
+    assert {s["reason"] for s in stats} == {"time_limit", "unknown"}
+    assert all(s["return"] == 3.0 and s["length"] == 3 for s in stats)
+
+
+def test_obs_encoder_matches_vae_mu():
+    vae = SmallVAE(64).eval()
+    enc = ObsEncoder(vae, torch.device("cpu"))
+    frames = np.random.default_rng(0).integers(0, 256, (3, 96, 144), dtype=np.uint8)
+    expected = vae.encode(torch.from_numpy(frames).float().unsqueeze(1) / 255)[0].detach().numpy()
+    np.testing.assert_allclose(enc.encode(frames), expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.slow
+def test_train_smoke_and_resume(tmp_path):  # Review Focus 5
+    import train
+
+    torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64, "epoch": 0, "val_loss": 0.0}, tmp_path / "vae.pth")
+    base = ["--num_envs", "2", "--num_steps", "16", "--total_steps", "32", "--eval_interval", "1000",
+            "--vae_path", str(tmp_path / "vae.pth"), "--save_dir", str(tmp_path),
+            "--log_dir", str(tmp_path / "tb"), "--quality", "ld"]
+    train.main(train.parse_args(base))
+    ck = load_checkpoint(tmp_path / "ppo-latest.pth", torch.device("cpu"))
+    assert ck["global_step"] == 32 and ck["update"] == 1
+    train.main(train.parse_args(base[:5] + ["64"] + base[6:] + ["--resume"]))
+    assert load_checkpoint(tmp_path / "ppo-latest.pth", torch.device("cpu"))["global_step"] == 64

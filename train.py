@@ -1,164 +1,163 @@
+"""Train the V1 PPO agent on SuperTuxKart with a frozen SmallVAE image encoder.
+
+Usage: .venv/bin/python train.py [--track lighthouse] [--total_steps 10000000] [--resume]
+"""
 import argparse
-import os
+import time
 from pathlib import Path
 
 import numpy as np
 import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
-from torch import optim
 from torch.utils.tensorboard import SummaryWriter
-from tqdm import trange
 
-from src.model import Net
-from src.ppo import PPO
+from src.device import load_checkpoint, resolve_device
+from src.features import STATE_DIM
+from src.model import ActorCritic
+from src.ppo import PPOConfig, RolloutBuffer, ppo_update
+from src.rollout import ObsEncoder, RolloutCollector, run_episode
 from src.utils import STK, Logger, make_env
-from src.vae.model import ConvVAE, Decoder, Encoder
+from src.vae.model import SmallVAE
+
+ROOT = Path(__file__).absolute().parent
+NUM_FRAMES = 5
 
 
-def eval(vae, lstm, logger, args):
+def _reverse(value: str):
+    value = value.lower()
+    if value not in ("true", "false", "random"):
+        raise argparse.ArgumentTypeError("use true, false or random")
+    return None if value == "random" else value == "true"
 
-    from eval import eval
 
-    try:
-        env = SubprocVecEnv([make_env(id) for id in range(1)], start_method="spawn")
-        tot_reward = (
-            np.sum(eval(env, vae, lstm, logger, args, log=True)) / args.num_envs
-        )
-        env.close()
-    except EOFError as e:
-        print(e)
-        print("EOFError while evaluvating the model")
-    return tot_reward
+def parse_args(argv=None):
+    defaults = PPOConfig()
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    # environment
+    p.add_argument("--track", type=str, choices=STK.TRACKS + ["random"], default="lighthouse")
+    p.add_argument("--kart", type=str, choices=STK.KARTS + ["random"], default="tux")
+    p.add_argument("--reverse", type=_reverse, default=False, help="true, false or random")
+    p.add_argument("--num_karts", type=int, default=5)
+    p.add_argument("--difficulty", type=int, default=1)
+    p.add_argument("--quality", type=str, choices=list(STK.GRAPHICS), default=STK.DEFAULT_QUALITY)
+    p.add_argument("--max_steps", type=int, default=4000, help="sim steps per episode (2 per decision)")
+    # rollout / PPO
+    p.add_argument("--num_envs", type=int, default=8)
+    p.add_argument("--num_steps", type=int, default=defaults.num_steps)
+    p.add_argument("--total_steps", type=int, default=10_000_000, help="agent decisions, all envs")
+    p.add_argument("--lr", type=float, default=defaults.lr)
+    p.add_argument("--ent_coef", type=float, default=defaults.ent_coef)
+    p.add_argument("--gamma", type=float, default=defaults.gamma)
+    p.add_argument("--epochs", type=int, default=defaults.epochs)
+    p.add_argument("--minibatch_size", type=int, default=defaults.minibatch_size)
+    # models and devices
+    p.add_argument("--vae_path", type=Path, default=ROOT / "models" / "vae-best.pth")
+    p.add_argument("--vae_device", type=str, default="auto", help="locked by bench.py: mps on Apple")
+    p.add_argument("--policy_device", type=str, default="cpu", help="locked by bench.py: tiny MLP")
+    # bookkeeping
+    p.add_argument("--eval_interval", type=int, default=10, help="updates between eval episodes")
+    p.add_argument("--save_dir", type=Path, default=ROOT / "models")
+    p.add_argument("--log_dir", type=Path, default=ROOT / "tensorboard")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--seed", type=int, default=1337)
+    return p.parse_args(argv)
+
+
+def load_vae(path: Path, device) -> SmallVAE:
+    ckpt = load_checkpoint(path, device)
+    vae = SmallVAE(ckpt["zdim"])
+    vae.load_state_dict(ckpt["model"])
+    return vae
 
 
 def main(args):
-
-    args.seed = np.random.rand()
     torch.manual_seed(args.seed)
-    torch.cuda.manual_seed(args.seed)
-    if not os.path.isdir(args.save_dir):
-        os.makedirs(args.save_dir)
-
-    env = make_env(id)()
-    obs_shape, act_shape = env.observation_space.shape, env.action_space.nvec
-    buf_args = {
-        "buf_size": args.buffer_size,
-        "num_envs": args.num_envs,
-        "zdim": args.zdim + 4,
-        "act_dim": env.action_space.nvec,
-        "num_frames": args.num_frames,
+    np_rng = np.random.default_rng(args.seed)
+    vae_device = resolve_device(args.vae_device)
+    policy_device = resolve_device(args.policy_device)
+    race_args = {
+        "track": args.track,
+        "kart": None if args.kart == "random" else args.kart,
+        "reverse": args.reverse,
+        "num_karts": args.num_karts,
+        "difficulty": args.difficulty,
     }
-    env.close()
+    cfg = PPOConfig(
+        num_steps=args.num_steps, lr=args.lr, ent_coef=args.ent_coef, gamma=args.gamma,
+        epochs=args.epochs, minibatch_size=args.minibatch_size,
+    )
 
-    vae = ConvVAE(obs_shape, Encoder, Decoder, args.zdim)
-    vae.to(args.device)
-    lstm = Net(vae.zdim + 4, act_shape, args.num_envs)
-    lstm.to(args.device)
+    encoder = ObsEncoder(load_vae(args.vae_path, vae_device), vae_device)
+    obs_dim = NUM_FRAMES * encoder.zdim + STATE_DIM
+    model = ActorCritic(obs_dim).to(policy_device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=cfg.adam_eps)
 
-    if args.vae_model_path is not None:
-        print(f"loading VAE model from {args.vae_model_path}")
-        vae.load_state_dict(torch.load(args.vae_model_path), strict=False)
+    args.save_dir.mkdir(parents=True, exist_ok=True)
+    latest_path, best_path = args.save_dir / "ppo-latest.pth", args.save_dir / "ppo-best.pth"
+    update, global_step, best_return = 0, 0, -float("inf")
+    if args.resume and latest_path.exists():
+        ckpt = load_checkpoint(latest_path, policy_device)
+        model.load_state_dict(ckpt["model"])
+        optimizer.load_state_dict(ckpt["optimizer"])
+        update, global_step, best_return = ckpt["update"], ckpt["global_step"], ckpt["best_return"]
+        print(f"resumed from update {update}, step {global_step}")
 
-    if args.lstm_model_path is not None:
-        print(f"loading LSTM model from {args.lstm_model_path}")
-        lstm.load_state_dict(torch.load(args.lstm_model_path))
-
-    prev_reward, curr_reward = -float("inf"), 0
-    optimizer = optim.Adam(lstm.parameters(), lr=args.lr, eps=1e-5)
-    writer = SummaryWriter(log_dir=args.log_dir)
-    logger = Logger(writer)
-
-    for i in trange(args.num_global_steps):
-        torch.cuda.empty_cache()
-        race_config_args = {
-            "track": args.track,
-            "kart": args.kart,
-            "reverse": np.random.choice([True, False]),
-        }
-        env = SubprocVecEnv(
-            [
-                make_env(id, args.graphic, race_config_args)
-                for id in range(args.num_envs)
-            ],
-            start_method="spawn",
+    def save(path: Path):
+        config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
+        torch.save(
+            {
+                "model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": update,
+                "global_step": global_step, "best_return": best_return,
+                "config": {**config, "zdim": encoder.zdim, "num_frames": NUM_FRAMES},
+            },
+            path,
         )
-        ppo = PPO(env, vae, lstm, optimizer, logger, args.device, **buf_args)
 
-        try:
-            ppo.rollout()
-            env.close()
-            ppo.train()
-            torch.save(lstm.state_dict(), f"{args.save_dir}/stacked-temp.pth")
-        except EOFError as e:
-            print(e)
-            print(f"EOFError at timestep {i+1}")
-        except KeyboardInterrupt:
-            env.close()
-            print("Exiting...")
+    logger = Logger(SummaryWriter(args.log_dir / "ppo"))
+    venv = SubprocVecEnv(
+        [make_env(i, args.quality, race_args, args.max_steps) for i in range(args.num_envs)],
+        start_method="spawn",
+    )
+    eval_venv = None
+    try:
+        collector = RolloutCollector(venv, encoder, model, NUM_FRAMES, policy_device)
+        collector.reset()
+        buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim)
+        while global_step < args.total_steps:
+            start = time.perf_counter()
+            episodes = collector.collect(buffer)
+            global_step += cfg.num_steps * args.num_envs
+            sps = cfg.num_steps * args.num_envs / (time.perf_counter() - start)
+            stats = ppo_update(model, optimizer, buffer, cfg, policy_device, np_rng)
+            update += 1
+            logger.log_episodes(episodes, global_step)
+            logger.log_update(stats, sps, global_step)
+            mean_return = np.mean([e["return"] for e in episodes]) if episodes else float("nan")
+            print(
+                f"update {update:5d}  step {global_step:9d}  sps {sps:6.0f}  episodes {len(episodes):3d}  "
+                f"return {mean_return:8.2f}  kl {stats['approx_kl']:.4f}  ev {stats['explained_variance']:.2f}",
+                flush=True,
+            )
 
-        if i % args.eval_interval == 0 and i != 0:
-            curr_reward = eval(vae, lstm, logger, args)
-            print(curr_reward)
-            if curr_reward > prev_reward:
-                print(
-                    f"{curr_reward} is better than {prev_reward}, \
-                        saving model to path model/stacked-{i}.pth"
-                )
-                prev_reward = curr_reward
-                torch.save(
-                    lstm.state_dict(),
-                    f"{args.save_dir}/stacked-{i}-{curr_reward:.2f}.pth",
-                )
+            if update % args.eval_interval == 0:
+                if eval_venv is None:
+                    eval_venv = SubprocVecEnv(
+                        [make_env(args.num_envs, args.quality, race_args, args.max_steps)],
+                        start_method="spawn",
+                    )
+                episode = run_episode(eval_venv, encoder, model, NUM_FRAMES, policy_device)
+                logger.log_eval(episode, global_step)
+                print(f"eval  return {episode['return']:.2f}  progress {episode['progress']:.2f}  {episode['reason']}")
+                if episode["return"] > best_return:
+                    best_return = episode["return"]
+                    save(best_path)
+            save(latest_path)
+    finally:
+        venv.close()
+        if eval_venv is not None:
+            eval_venv.close()
+        logger.writer.close()
 
 
 if __name__ == "__main__":
-    from os.path import join
-
-    parser = argparse.ArgumentParser(
-        "Implementation of the PPO algorithm for the SuperTuxKart game"
-    )
-    # env arguments
-    parser.add_argument("--kart", type=str, choices=STK.KARTS, default=None)
-    parser.add_argument("--track", type=str, choices=STK.TRACKS, default=None)
-    parser.add_argument("--graphic", type=str, choices=["hd", "ld", "sd"], default="hd")
-
-    # model args
-    parser.add_argument(
-        "--vae_model_path",
-        type=Path,
-        default=None,
-        help="Load VAE model from path.",
-    )
-    parser.add_argument(
-        "--lstm_model_path",
-        type=Path,
-        default=None,
-        help="Load LSTM model from path.",
-    )
-    parser.add_argument("--zdim", type=int, default=256)
-    parser.add_argument("--lr", type=float, default=5e-3)
-    parser.add_argument("--seed", type=int, default=1337)
-    parser.add_argument("--num_frames", type=int, default=5)
-    parser.add_argument("--buffer_size", type=int, default=512)
-
-    # train args
-    parser.add_argument("--num_envs", type=int, default=7)
-    parser.add_argument("--eval_steps", type=int, default=512)
-    parser.add_argument("--eval_interval", type=int, default=20)
-    parser.add_argument("--num_global_steps", type=int, default=5000)
-    parser.add_argument("--device", type=str, choices=["cpu", "cuda"], default="cuda")
-    parser.add_argument(
-        "--log_dir",
-        type=Path,
-        default=join(Path(__file__).absolute().parent, "tensorboard"),
-        help="Path to the directory in which the tensorboard logs are saved.",
-    )
-    parser.add_argument(
-        "--save_dir",
-        type=Path,
-        default=join(Path(__file__).absolute().parent, "models"),
-        help="Path to the directory in which the trained models are saved.",
-    )
-    args = parser.parse_args()
-
-    main(args)
+    main(parse_args())
