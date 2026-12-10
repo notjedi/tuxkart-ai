@@ -1,121 +1,79 @@
+"""Small convolutional VAE for 96x144 grayscale SuperTuxKart frames.
+
+The encoder's `mu` is the frozen image representation fed to the PPO policy.
+"""
+from typing import Tuple
+
 import torch
+import torch.nn.functional as F
 from torch import nn
 
+FRAME_HEIGHT, FRAME_WIDTH = 96, 144
+_CHANNELS = (32, 64, 128, 256)
+_LATENT_GRID = (_CHANNELS[-1], FRAME_HEIGHT // 16, FRAME_WIDTH // 16)  # 256 x 6 x 9
 
-class ConvVAE(nn.Module):
+
+def preprocess(frames: torch.Tensor) -> torch.Tensor:
+    """uint8 (B, H, W) or (B, 1, H, W) frames -> float32 (B, 1, H, W) in [0, 1].
+
+    The only pixel-scaling path: the VAE trainer and the RL code both call this.
     """
-    https://dylandjian.github.io/world-models/
-    https://github.com/pytorch/examples/blob/master/vae/main.py
+    if frames.dim() == 3:
+        frames = frames.unsqueeze(1)
+    return frames.to(torch.float32) / 255.0
 
-    :param build_encoder:
-    :param build_decoder:
-    """
 
-    def __init__(self, obs_shape: tuple, encoder_class, decoder_class, zdim: int):
-        super(ConvVAE, self).__init__()
+class SmallVAE(nn.Module):
+    """https://worldmodels.github.io style VAE: 4 stride-2 convs down, 4 transposed convs up."""
+
+    def __init__(self, zdim: int = 64):
+        super().__init__()
         self.zdim = zdim
-        obs_shape += (1,) if len(obs_shape) == 2 else ()
-        self.encoder = encoder_class(obs_shape, zdim)
-        self.decoder = decoder_class(zdim, self.encoder.latent_shape, obs_shape)
-        assert torch.all(torch.tensor(obs_shape) == self.decoder.recons_shape)
-        self._init_weights()
+        layers, in_ch = [], 1
+        for out_ch in _CHANNELS:
+            layers += [nn.Conv2d(in_ch, out_ch, 4, stride=2, padding=1), nn.ReLU()]
+            in_ch = out_ch
+        self.encoder = nn.Sequential(*layers, nn.Flatten())
+        flat = _LATENT_GRID[0] * _LATENT_GRID[1] * _LATENT_GRID[2]
+        self.fc_mu = nn.Linear(flat, zdim)
+        self.fc_logvar = nn.Linear(flat, zdim)
 
-    def sample(self, image):
-        mu, logvar = self.encoder(image)
-        return self.reparameterize(mu, logvar)
+        self.fc_dec = nn.Linear(zdim, flat)
+        layers, in_ch = [], _CHANNELS[-1]
+        for out_ch in reversed(_CHANNELS[:-1]):
+            layers += [nn.ConvTranspose2d(in_ch, out_ch, 4, stride=2, padding=1), nn.ReLU()]
+            in_ch = out_ch
+        layers += [nn.ConvTranspose2d(in_ch, 1, 4, stride=2, padding=1)]
+        self.decoder = nn.Sequential(*layers)
 
-    def reconstruct(self, image):
-        mu, _ = self.encoder(image)
-        return self.decoder(mu)
+    def encode(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        h = self.encoder(x)
+        return self.fc_mu(h), self.fc_logvar(h)
 
-    def encode(self, image):
-        return self.encoder(image)
+    def decode(self, z: torch.Tensor) -> torch.Tensor:
+        h = self.fc_dec(z).view(-1, *_LATENT_GRID)
+        return torch.sigmoid(self.decoder(h))
 
-    def reparameterize(self, mu, logvar):
-        """
-        for newbies this explains how 0.5 comes in while calculating the `std`:
-            std = sqrt(var)
-            std = var ^ 1/2
-            std = exp(log(var ^ 1/2))       # using: log(a ^ b) = b * log(a)
-            std = exp(0.5 * log(var))
-        """
+    def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
         std = torch.exp(0.5 * logvar)
-        z = torch.randn_like(std)
-        return mu + (z * logvar)
+        return mu + torch.randn_like(std) * std
 
-    def forward(self, image):
-        mu, logvar = self.encoder(image)
-        latent_repr = self.reparameterize(mu, logvar)
-        return self.decoder(latent_repr), mu, logvar
+    def forward(self, x: torch.Tensor):
+        mu, logvar = self.encode(x)
+        return self.decode(self.reparameterize(mu, logvar)), mu, logvar
 
-    def _init_weights(self):
-        for module in self.modules():
-            if isinstance(module, (nn.Conv2d, nn.ConvTranspose2d, nn.Linear)):
-                nn.init.uniform_(module.weight, -0.08, 0.08)
-                if module.bias is not None:
-                    nn.init.constant_(module.bias, 0)
-            elif isinstance(module, nn.BatchNorm2d):
-                nn.init.constant_(module.weight, 1)
-                if module.bias is not None:
-                    nn.init.constant_(module.bias, 0)
-        # https://stackoverflow.com/questions/49634488/keras-variational-autoencoder-nan-loss
-        # out of all the suggestions, this is the only thread that worked for me
-        nn.init.constant_(self.encoder.fc2.weight, 0)
+    def reconstruct(self, x: torch.Tensor) -> torch.Tensor:
+        return self.decode(self.encode(x)[0])
 
 
-class Encoder(nn.Module):
-    def __init__(self, obs_shape, zdim):
-        super(Encoder, self).__init__()
-        self.encoder = nn.Sequential(
-            nn.Conv2d(
-                obs_shape[-1], 128, kernel_size=10, padding=1, stride=4, bias=False
-            ),
-            nn.ReLU(),
-            nn.BatchNorm2d(128),
-            nn.Conv2d(128, 256, kernel_size=4, padding=2, stride=1, bias=False),
-            nn.ReLU(),
-            nn.BatchNorm2d(256),
-            nn.Conv2d(256, 128, kernel_size=4, padding=1, stride=1, bias=False),
-            nn.ReLU(),
-            nn.BatchNorm2d(128),
-            nn.Conv2d(128, 1, kernel_size=3, padding=1, stride=2, bias=False),
-        )
-
-        with torch.no_grad():
-            x = torch.rand(1, obs_shape[-1], *obs_shape[:-1])
-            self.latent_shape = torch.tensor(self.encoder(x).shape[1:])
-
-        self.fc1 = nn.Linear(torch.prod(self.latent_shape), zdim)  # mean
-        self.fc2 = nn.Linear(torch.prod(self.latent_shape), zdim)  # logvar
-
-    def forward(self, x):
-        x = torch.flatten(self.encoder(x), start_dim=1)
-        return self.fc1(x), self.fc2(x)
-
-
-class Decoder(nn.Module):
-    def __init__(self, zdim, latent_shape, obs_shape):
-        super(Decoder, self).__init__()
-        self.latent_shape = latent_shape
-        self.fc1 = nn.Linear(zdim, torch.prod(latent_shape))
-        self.decoder = nn.Sequential(
-            nn.ConvTranspose2d(
-                latent_shape[0], 128, kernel_size=3, padding=1, stride=2
-            ),
-            nn.ReLU(),
-            nn.ConvTranspose2d(128, 256, kernel_size=3, padding=1, stride=1),
-            nn.ReLU(),
-            nn.ConvTranspose2d(256, 128, kernel_size=4, padding=2, stride=2),
-            nn.ReLU(),
-            nn.ConvTranspose2d(128, obs_shape[-1], kernel_size=10, padding=0, stride=2),
-        )
-        with torch.no_grad():
-            x = torch.rand(1, *latent_shape)
-            recons_shape = self.decoder(x).shape[1:]
-            self.recons_shape = torch.tensor(
-                [recons_shape[1], recons_shape[2], recons_shape[0]]
-            )
-
-    def forward(self, x):
-        x = self.fc1(x).view(-1, *self.latent_shape)
-        return torch.sigmoid(self.decoder(x))
+def vae_loss(recon, x, mu, logvar, beta: float, kind: str = "bce"):
+    """Return (total, recon_loss, kl); each summed per image, averaged over the batch."""
+    batch = x.shape[0]
+    if kind == "bce":
+        recon_loss = F.binary_cross_entropy(recon, x, reduction="sum") / batch
+    elif kind == "mse":
+        recon_loss = F.mse_loss(recon, x, reduction="sum") / batch
+    else:
+        raise ValueError(f"unknown loss kind {kind!r}")
+    kl = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp()) / batch
+    return recon_loss + beta * kl, recon_loss, kl
