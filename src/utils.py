@@ -59,7 +59,7 @@ class STK:
 
     WIDTH = 144
     HEIGHT = 96
-    DEFAULT_QUALITY = "hd"
+    DEFAULT_QUALITY = "ld"  # locked by bench.py: same frames as sd, fastest (623 decisions/s, 8 envs)
     STEP_SIZE = 0.045
 
     @staticmethod

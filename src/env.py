@@ -33,6 +33,12 @@ class STKAgent:
         pystk.init(graphics)
         self.id = env_id
         self.race_args = dict(race_args)
+        # with no random fields every race is identical, so reset can use race.restart()
+        self.fixed_race = (
+            self.race_args.get("track") not in (None, "random")
+            and self.race_args.get("kart") is not None
+            and self.race_args.get("reverse", False) is not None
+        )
         self.frame_shape = (graphics.screen_height, graphics.screen_width)
         self.race = None
         self.config = None
@@ -72,6 +78,16 @@ class STKAgent:
         self.image = to_gray(np.asarray(self.race.render_data[0].image))
 
     def reset(self) -> np.ndarray:
+        if self.race is not None and self.fixed_race:
+            self.race.restart()  # ~3 ms vs ~600 ms for a rebuild
+        else:
+            self._start_new_race()
+        self._set_action([1, 0, 1, 0, 0, 0])
+        for _ in range(WARMUP_STEPS):
+            self._advance()
+        return self.image
+
+    def _start_new_race(self):
         from src.utils import STK
 
         self._stop_race()
@@ -87,10 +103,6 @@ class STKAgent:
         self.geometry = TrackGeometry(
             np.asarray(self.track.path_nodes), np.asarray(self.track.path_width)
         )
-        self._set_action([1, 0, 1, 0, 0, 0])
-        for _ in range(WARMUP_STEPS):
-            self._advance()
-        return self.image
 
     def step(self, action=None):
         self._advance(action)

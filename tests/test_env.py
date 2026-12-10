@@ -79,3 +79,17 @@ def test_ai_kart_heading_is_aligned(reverse):  # Review Focus 2
     cos = [agent.step(None)[3]["heading_cos"] for _ in range(300)]
     assert np.mean(cos) > 0.5
     agent.close()
+
+
+def test_fixed_race_reset_is_fast():  # race.restart() instead of a full rebuild
+    import time
+
+    env = make_env(0, "ld", ARGS)()
+    env.reset()
+    for _ in range(30):
+        env.step(GO)
+    start = time.perf_counter()
+    env.reset()
+    assert time.perf_counter() - start < 0.2
+    assert env.unwrapped_agent.get_info()["overall_distance"] < 5
+    env.close()
