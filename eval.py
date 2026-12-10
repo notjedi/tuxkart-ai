@@ -13,7 +13,7 @@ from src.features import STATE_DIM
 from src.model import ActorCritic
 from src.rollout import ObsEncoder, run_episode
 from src.utils import STK, make_env
-from train import _reverse, load_vae
+from train import _reverse, check_vae_match, load_vae
 
 ROOT = Path(__file__).absolute().parent
 
@@ -40,6 +40,7 @@ def main(args):
     policy_device = torch.device("cpu")
     encoder = ObsEncoder(load_vae(args.vae_path, vae_device), vae_device)
     ckpt = load_checkpoint(args.model_path, policy_device)
+    check_vae_match(ckpt, args.vae_path)
     num_frames = ckpt["config"]["num_frames"]
     model = ActorCritic(num_frames * encoder.zdim + STATE_DIM)
     model.load_state_dict(ckpt["model"])

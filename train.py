@@ -3,6 +3,7 @@
 Usage: .venv/bin/python train.py [--track lighthouse] [--total_steps 10000000] [--resume]
 """
 import argparse
+import hashlib
 import time
 from pathlib import Path
 
@@ -63,6 +64,21 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
+def vae_fingerprint(path: Path) -> str:
+    """sha256 of the VAE checkpoint file, stored with the policy it was trained against."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def check_vae_match(ckpt: dict, vae_path: Path):
+    """Refuse to pair a policy with a VAE other than the one it was trained on."""
+    expected = ckpt.get("config", {}).get("vae_sha256")
+    if expected is not None and expected != vae_fingerprint(vae_path):
+        raise ValueError(
+            f"{vae_path} is a different VAE from the one this policy was trained with; "
+            "its latents would not mean what the policy expects"
+        )
+
+
 def load_vae(path: Path, device) -> SmallVAE:
     ckpt = load_checkpoint(path, device)
     vae = SmallVAE(ckpt["zdim"])
@@ -71,6 +87,11 @@ def load_vae(path: Path, device) -> SmallVAE:
 
 
 def main(args):
+    latest_path, best_path = args.save_dir / "ppo-latest.pth", args.save_dir / "ppo-best.pth"
+    if latest_path.exists() and not args.resume:
+        raise FileExistsError(
+            f"{latest_path} exists; pass --resume to continue it or --save_dir for a new run"
+        )
     torch.manual_seed(args.seed)
     np_rng = np.random.default_rng(args.seed)
     vae_device = resolve_device(args.vae_device)
@@ -93,10 +114,11 @@ def main(args):
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=cfg.adam_eps)
 
     args.save_dir.mkdir(parents=True, exist_ok=True)
-    latest_path, best_path = args.save_dir / "ppo-latest.pth", args.save_dir / "ppo-best.pth"
+    vae_sha256 = vae_fingerprint(args.vae_path)
     update, global_step, best_return = 0, 0, -float("inf")
     if args.resume and latest_path.exists():
         ckpt = load_checkpoint(latest_path, policy_device)
+        check_vae_match(ckpt, args.vae_path)
         model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
         update, global_step, best_return = ckpt["update"], ckpt["global_step"], ckpt["best_return"]
@@ -108,7 +130,7 @@ def main(args):
             {
                 "model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": update,
                 "global_step": global_step, "best_return": best_return,
-                "config": {**config, "zdim": encoder.zdim, "num_frames": NUM_FRAMES},
+                "config": {**config, "zdim": encoder.zdim, "num_frames": NUM_FRAMES, "vae_sha256": vae_sha256},
             },
             path,
         )

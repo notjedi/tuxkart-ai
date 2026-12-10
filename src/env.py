@@ -12,7 +12,7 @@ import numpy as np
 import pystk
 from gym.spaces import Box, Dict, MultiDiscrete
 
-from src.features import STATE_DIM, encode_state, progress_term, to_gray
+from src.features import STATE_DIM, encode_state, lap_progress, progress_term, to_gray
 from src.geometry import TrackGeometry
 
 ACTION_SPACE = [2, 2, 3, 2, 2, 2]  # acceleration, brake, steer, fire, drift, nitro
@@ -138,7 +138,9 @@ class STKAgent:
             "overall_distance": max(0.0, float(kart.overall_distance)),
             "distance_down_track": float(kart.distance_down_track),
             "track_length": self.track_length,
-            "progress": float(np.clip(kart.distance_down_track / self.track_length, 0.0, 1.0)),
+            "progress": lap_progress(
+                kart.overall_distance, finish_time, self.config.laps, self.track_length
+            ),
             "offset": pose.offset,
             "half_width": pose.half_width,
             "on_track": pose.on_track,

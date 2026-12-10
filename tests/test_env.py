@@ -118,3 +118,18 @@ def test_fixed_race_reset_is_fast():  # race.restart() instead of a full rebuild
     assert time.perf_counter() - start < 0.2
     assert env.unwrapped_agent.get_info()["overall_distance"] < 5
     env.close()
+
+
+def test_restart_after_finishing_starts_a_clean_race():  # final review Important 3
+    agent = STKAgent(STK.get_graphic_config("ld"), {**ARGS, "ai_controlled": True}, 0)
+    agent.reset()
+    for _ in range(3000):
+        _, _, done, info = agent.step(None)
+        if done:
+            break
+    assert info["finish_time"] > 0 and info["progress"] == 1.0
+    agent.reset()
+    for _ in range(50):
+        _, _, done, info = agent.step(None)
+        assert not done and info["finish_time"] == 0
+    agent.close()

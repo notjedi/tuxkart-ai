@@ -51,3 +51,12 @@ def test_progress_term_linear_and_capped():
 def test_progress_term_ignores_wrap_and_reset_spike():  # Review Focus 1
     assert progress_term(879.0, 880.0) == 0.0
     assert progress_term(-870.0, 880.0) == 0.0
+
+
+def test_lap_progress_is_one_at_finish_and_zero_before_start():  # final review Important 1
+    from src.features import lap_progress
+
+    assert lap_progress(-879.9, 0.0, 1, 880.0) == 0.0  # behind the start line
+    assert lap_progress(440.0, 0.0, 1, 880.0) == 0.5
+    assert lap_progress(880.0, 53.4, 1, 880.0) == 1.0  # crossed the line: distance_down_track wraps to ~0
+    assert lap_progress(660.0, 0.0, 3, 880.0) == 0.25  # multi-lap races

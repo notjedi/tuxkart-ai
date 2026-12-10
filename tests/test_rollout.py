@@ -75,3 +75,23 @@ def test_train_smoke_and_resume(tmp_path):  # Review Focus 5
     assert ck["global_step"] == 32 and ck["update"] == 1
     train.main(train.parse_args(base[:5] + ["64"] + base[6:] + ["--resume"]))
     assert load_checkpoint(tmp_path / "ppo-latest.pth", torch.device("cpu"))["global_step"] == 64
+
+
+def test_resume_refuses_a_different_vae(tmp_path):  # final review Important 2
+    import train
+
+    torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "a.pth")
+    torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "b.pth")
+    ckpt = {"config": {"vae_sha256": train.vae_fingerprint(tmp_path / "a.pth")}}
+    train.check_vae_match(ckpt, tmp_path / "a.pth")
+    with pytest.raises(ValueError, match="different VAE"):
+        train.check_vae_match(ckpt, tmp_path / "b.pth")
+
+
+def test_fresh_run_refuses_to_overwrite_checkpoints(tmp_path):  # final review (re-graded) Important
+    import train
+
+    (tmp_path / "ppo-latest.pth").write_bytes(b"old run")
+    with pytest.raises(FileExistsError):
+        train.main(train.parse_args(["--save_dir", str(tmp_path), "--vae_path", str(tmp_path / "none.pth")]))
+    assert (tmp_path / "ppo-latest.pth").read_bytes() == b"old run"

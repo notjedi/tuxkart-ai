@@ -42,6 +42,16 @@ def to_gray(rgb: np.ndarray) -> np.ndarray:
     return np.rint(rgb.astype(np.float32) @ _GRAY_WEIGHTS).astype(np.uint8)
 
 
+def lap_progress(overall_distance: float, finish_time: float, laps: int, track_length: float) -> float:
+    """Race completion in [0, 1] from the monotonic overall distance.
+
+    `distance_down_track` wraps to ~0 at the finish line, so it cannot be used here.
+    """
+    if finish_time > 0:
+        return 1.0
+    return float(np.clip(overall_distance / (laps * track_length), 0.0, 1.0))
+
+
 def progress_term(delta: float, track_length: float, max_delta: float = 5.0) -> float:
     """Reward for forward progress `delta` (metres) in one step.
 
