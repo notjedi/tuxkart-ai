@@ -132,3 +132,4 @@ tags
 models/
 examples/
 tensorboard/
+data/
