@@ -57,43 +57,52 @@ class STK:
         "none": pystk.GraphicsConfig.none,
     }
 
-    WIDTH = 600
-    HEIGHT = 400
+    WIDTH = 144
+    HEIGHT = 96
+    DEFAULT_QUALITY = "hd"
+    STEP_SIZE = 0.045
 
     @staticmethod
-    def get_graphic_config(quality="hd"):
+    def get_graphic_config(quality="hd", width=WIDTH, height=HEIGHT):
         config = STK.GRAPHICS[quality]()
-        config.screen_width = STK.WIDTH
-        config.screen_height = STK.HEIGHT
+        config.screen_width = width
+        config.screen_height = height
         return config
 
     @staticmethod
     def get_race_config(
         track=None,
         kart=None,
-        numKarts=5,
+        num_karts=5,
         laps=1,
         reverse=False,
         difficulty=1,
-        vae=False,
+        ai_controlled=False,
     ):
-        if track is None:
+        """Build a `pystk.RaceConfig`.
+
+        `track` None or "random" and `kart` None pick at random; `reverse` None picks at
+        random, otherwise it is honoured.
+        """
+        if track in (None, "random"):
             track = choice(STK.TRACKS)
         if kart is None:
             kart = choice(STK.KARTS)
+        if reverse is None:
+            reverse = bool(np.random.choice([True, False]))
 
         config = pystk.RaceConfig()
         config.difficulty = difficulty
-        config.num_kart = numKarts
-        config.reverse = np.random.choice([True, False])
-        config.step_size = 0.045
+        config.num_kart = num_karts
+        config.reverse = bool(reverse)
+        config.step_size = STK.STEP_SIZE
         config.track = track
         config.laps = laps
         config.players[0].team = 0
         config.players[0].kart = kart
         config.players[0].controller = (
             pystk.PlayerConfig.Controller.AI_CONTROL
-            if vae
+            if ai_controlled
             else pystk.PlayerConfig.Controller.PLAYER_CONTROL
         )
         return config
@@ -178,31 +187,19 @@ class Logger:
         self.vae_eval_step += 1
 
 
-def make_env(id: int, quality="hd", race_config_args={}):
-    """
-    Utility function to create an env.
+def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps: int = 4000):
+    """Return a thunk that builds the full env stack (used by SubprocVecEnv workers).
 
-    :param env_id: (str) the environment ID
-    :return: (Callable)
+    Stack: STKAgent -> STKEnv -> STKReward(max_steps) -> SkipFrame(2) -> StateObservation.
     """
 
-    import gym
+    def _init():
+        from src.env import SkipFrame, StateObservation, STKAgent, STKEnv, STKReward
 
-    def _init() -> gym.Env:
-        from src.env import (GrayScaleObservation, SkipFrame, STKAgent, STKEnv,
-                             STKReward)
-
-        # TODO: don't include stkreward for vae
-        env = STKAgent(
-            STK.get_graphic_config(quality),
-            STK.get_race_config(**race_config_args),
-            id,
-        )
-        env = STKEnv(env)
-        env = STKReward(env)
+        agent = STKAgent(STK.get_graphic_config(quality), race_args or {}, env_id)
+        env = STKReward(STKEnv(agent), max_steps=max_steps)
         env = SkipFrame(env, 2)
-        env = GrayScaleObservation(env)
-        return env
+        return StateObservation(env)
 
     return _init
 

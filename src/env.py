@@ -1,267 +1,191 @@
+"""SuperTuxKart gym environment (gym 0.21 API) built on pystk.
+
+Wrapper stack built by `src.utils.make_env`:
+    STKAgent -> STKEnv -> STKReward -> SkipFrame -> StateObservation
+
+Runs inside game worker processes: numpy only, no torch.
+"""
+from typing import Optional
+
 import gym
 import numpy as np
 import pystk
-import torch
-from gym.spaces import Box, MultiDiscrete
-from sympy import Line3D, Point3D
-from torchvision import transforms as T
+from gym.spaces import Box, Dict, MultiDiscrete
+
+from src.features import STATE_DIM, encode_state, progress_term, to_gray
+from src.geometry import TrackGeometry
+
+ACTION_SPACE = [2, 2, 3, 2, 2, 2]  # acceleration, brake, steer, fire, drift, nitro
+WARMUP_STEPS = 10
+NITRO_PICKUP_RADIUS = 1.0
 
 
 class STKAgent:
+    """Owns the pystk process state: one race at a time, restartable in place.
+
+    :param graphics: `pystk.GraphicsConfig` (screen size sets the frame size)
+    :param race_args: keyword arguments for `STK.get_race_config`; random fields are
+        drawn again on every reset
+    :param env_id: id used in logs
     """
-    SuperTuxKart agent for handling actions and getting state information from the environment.
-    The `STKEnv` class passes on the actions to this class for it to handle and gets the current
-    state(image) and various other info.
 
-    :param graphicConfig: `pystk.GraphicsConfig` object specifying various graphic configs
-    :param raceConfig: `pystk.RaceConfig` object specifying the track and other configs
-    """
-
-    def __init__(
-        self, graphicConfig: pystk.GraphicsConfig, raceConfig: pystk.RaceConfig, id=1
-    ):
-
-        pystk.init(graphicConfig)
-        self.id = id
-        self.node_idx = 0
-        self.started = False
-        self.observation_shape = (
-            graphicConfig.screen_height,
-            graphicConfig.screen_width,
-            3,
-        )
-        self.graphicConfig = graphicConfig
-        self.race = pystk.Race(raceConfig)
-        self.reverse = raceConfig.reverse
-        self.track = pystk.Track()
+    def __init__(self, graphics: pystk.GraphicsConfig, race_args: dict, env_id: int = 0):
+        pystk.init(graphics)
+        self.id = env_id
+        self.race_args = dict(race_args)
+        self.frame_shape = (graphics.screen_height, graphics.screen_width)
+        self.race = None
+        self.config = None
         self.state = pystk.WorldState()
-        self.currentAction = pystk.Action()
-        self.image = np.zeros(self.observation_shape, dtype=np.float32)
-        self.AI = True
-        for player in raceConfig.players:
-            if player.controller == pystk.PlayerConfig.Controller.PLAYER_CONTROL:
-                self.AI = False
+        self.track = pystk.Track()
+        self.action = pystk.Action()
+        self.ai_controlled = False
+        self.num_karts = 0
+        self.track_length = 0.0
+        self.geometry = None
+        self.image = np.zeros(self.frame_shape, np.uint8)
 
-    def _check_nitro(self) -> bool:
-        kartLoc = np.array(self.playerKart.location)
-        nitro = [pystk.Item.Type.NITRO_SMALL, pystk.Item.Type.NITRO_BIG]
+    def _stop_race(self):
+        if self.race is not None:
+            self.race.stop()
+            del self.race
+            self.race = None
 
-        for item in self.state.items:
-            if item.type in nitro:
-                itemLoc = np.array(item.location)
-                squared_dist = np.sum((kartLoc - itemLoc) ** 2, axis=0)
-                dist = np.sqrt(squared_dist)
-                if dist <= 1:
-                    return True
-        return False
+    def _set_action(self, action):
+        # {acceleration, brake, steer, fire, drift, nitro}; brake only when not accelerating
+        self.action.acceleration = float(action[0])
+        self.action.brake = bool(max(0, action[1] - action[0]))
+        self.action.steer = float(action[2] - 1)
+        self.action.fire = bool(action[3])
+        self.action.drift = bool(action[4])
+        self.action.nitro = bool(action[5])
+        self.action.rescue = False
 
-    def _compute_lines(self, nodes):
-        return [Line3D(*node) for node in nodes]
+    def _advance(self, action=None):
+        if self.ai_controlled:
+            self.race.step()
+        else:
+            if action is not None:
+                self._set_action(action)
+            self.race.step(self.action)
+        self.state.update()
+        self.image = to_gray(np.asarray(self.race.render_data[0].image))
 
-    def _update_node_idx(self):
-        dist_down_track = (
-            0
-            if self.reverse and self.playerKart.overall_distance <= 0
-            else self.playerKart.distance_down_track
+    def reset(self) -> np.ndarray:
+        from src.utils import STK
+
+        self._stop_race()
+        self.config = STK.get_race_config(**self.race_args)
+        self.ai_controlled = (
+            self.config.players[0].controller == pystk.PlayerConfig.Controller.AI_CONTROL
         )
-        path_dist = self.path_distance[self.node_idx]
-        while not (path_dist[0] <= dist_down_track <= path_dist[1]):
-            if dist_down_track < path_dist[0]:
-                self.node_idx -= 1
-            elif dist_down_track > path_dist[1]:
-                self.node_idx += 1
-            path_dist = self.path_distance[self.node_idx]
-
-    def _get_jumping(self) -> bool:
-        return self.playerKart.jumping
-
-    def _get_powerup(self):
-        return self.playerKart.powerup.type
-
-    def _get_position(self) -> int:
-        overallDist = sorted(
-            [kart.overall_distance for kart in self.state.karts], reverse=True
-        )
-        return overallDist.index(self.playerKart.overall_distance) + 1
-
-    def _get_attachment(self):
-        return self.playerKart.attachment.type
-
-    def _get_finish_time(self) -> int:
-        return int(self.playerKart.finish_time)
-
-    def _get_overall_distance(self) -> int:
-        return max(0, self.playerKart.overall_distance)
-
-    def _get_kart_dist_from_center(self):
-        # compute the dist b/w the kart and the center of the track
-        # should have called self._update_node_idx() before calling this to avoid errors
-        location = self.playerKart.location
-        path_node = self.path_nodes[self.node_idx]
-        return path_node.distance(Point3D(location)).evalf()
-
-    def _get_is_inside_track(self):
-        # should i call this inside step?
-        # divide path_width by 2 because it's the width of the current path node
-        # and the dist of kart is from the center line
-        self._update_node_idx()
-        curr_path_width = self.path_width[self.node_idx][0]
-        kart_dist = self._get_kart_dist_from_center()
-        return kart_dist <= curr_path_width / 2
-
-    def _get_velocity(self):
-        # returns the magnitude of velocity
-        return np.sqrt(np.sum(np.array(self.playerKart.velocity) ** 2))
-
-    def _update_action(self, action: list):
-        # {acceleration, brake, steer, fire, drift, nitro, rescue}
-        # action_space = [2, 2, 3, 2, 2, 2, 2]
-        self.currentAction.acceleration = action[0]
-        self.currentAction.brake = bool(
-            max(0, action[1] - action[0])
-        )  # only True when acc is not 1
-        self.currentAction.steer = action[2] - 1
-        self.currentAction.fire = bool(action[3])
-        self.currentAction.drift = bool(action[4])
-        self.currentAction.nitro = bool(action[5])
-        # self.currentAction.rescue = bool(action[6])
-        self.currentAction.rescue = False
-
-    def get_env_info(self) -> dict:
-        info = {}
-        info["id"] = self.id
-        info["laps"] = self.race.config.laps
-        info["track"] = self.race.config.track
-        info["reverse"] = self.race.config.reverse
-        info["num_kart"] = self.race.config.num_kart
-        info["step_size"] = self.race.config.step_size
-        info["difficulty"] = self.race.config.difficulty
-        return info
-
-    def get_info(self) -> dict:
-        info = {}
-        info["done"] = self.done()
-        info["nitro"] = self._check_nitro()
-        info["jumping"] = self._get_jumping()
-        info["powerup"] = self._get_powerup()
-        info["velocity"] = self._get_velocity()
-        info["position"] = self._get_position()
-        info["attachment"] = self._get_attachment()
-        info["finish_time"] = self._get_finish_time()
-        info["is_inside_track"] = self._get_is_inside_track()
-        info["overall_distance"] = self._get_overall_distance()
-        return info
-
-    def done(self) -> bool:
-        """
-        `playerKart.finish_time` > 0 when the kart finishes the race.
-        Initially the finish time is < 0.
-        """
-        return self.playerKart.finish_time > 0
-
-    def reset(self):
-        if self.started:
-            return self.image
-
+        self.num_karts = self.config.num_kart
+        self.race = pystk.Race(self.config)
         self.race.start()
-        self.started = True
-        self._update_action([1, 0, 1, 0, 0, 0, 0])
-        for _ in range(10):
-            self.race.step(self.currentAction)
-            self.state.update()
-            self.track.update()
-            self.image = np.array(self.race.render_data[0].image, dtype=np.float32)
-
-        self.playerKart = self.state.players[0].kart
-        self.path_width = np.array(self.track.path_width)
-        self.path_distance = np.array(
-            sorted(self.track.path_distance[::-1], key=lambda x: x[0])
-            if self.reverse
-            else self.track.path_distance
+        self.track.update()
+        self.track_length = float(self.track.length)
+        self.geometry = TrackGeometry(
+            np.asarray(self.track.path_nodes), np.asarray(self.track.path_width)
         )
-        self.path_nodes = np.array(self._compute_lines(self.track.path_nodes))
-        self._update_node_idx()
+        self._set_action([1, 0, 1, 0, 0, 0])
+        for _ in range(WARMUP_STEPS):
+            self._advance()
         return self.image
 
     def step(self, action=None):
-        if self.AI:
-            self.race.step()
-        else:
-            self._update_action(action)
-            self.race.step(self.currentAction)
-
+        self._advance(action)
         info = self.get_info()
-        self.state.update()
-        self.track.update()
-        self.image = np.array(self.race.render_data[0].image, dtype=np.float32)
-        done = self.done()
-        return self.image, 0, done, info
+        return self.image, 0.0, info["done"], info
+
+    def _near_nitro(self, location: np.ndarray) -> bool:
+        nitro = (pystk.Item.Type.NITRO_SMALL, pystk.Item.Type.NITRO_BIG)
+        for item in self.state.items:
+            if item.type in nitro:
+                if np.linalg.norm(location - np.asarray(item.location)) <= NITRO_PICKUP_RADIUS:
+                    return True
+        return False
+
+    def get_info(self) -> dict:
+        kart = self.state.players[0].kart
+        location = np.asarray(kart.location, np.float64)
+        pose = self.geometry.query(location, np.asarray(kart.front, np.float64))
+        overall = [k.overall_distance for k in self.state.karts]
+        position = 1 + sum(d > kart.overall_distance for d in overall)
+        finish_time = float(kart.finish_time)
+        return {
+            "id": self.id,
+            "done": finish_time > 0,
+            "finish_time": finish_time,
+            "nitro": self._near_nitro(location),
+            "jumping": bool(kart.jumping),
+            "powerup": int(kart.powerup.type),
+            "attachment": int(kart.attachment.type),
+            "speed": float(np.linalg.norm(np.asarray(kart.velocity))),
+            "position": int(position),
+            "num_karts": self.num_karts,
+            "overall_distance": max(0.0, float(kart.overall_distance)),
+            "distance_down_track": float(kart.distance_down_track),
+            "track_length": self.track_length,
+            "progress": float(np.clip(kart.distance_down_track / self.track_length, 0.0, 1.0)),
+            "offset": pose.offset,
+            "half_width": pose.half_width,
+            "on_track": pose.on_track,
+            "heading_sin": pose.heading_sin,
+            "heading_cos": pose.heading_cos,
+        }
+
+    def get_env_info(self) -> dict:
+        c = self.config
+        return {
+            "id": self.id, "laps": c.laps, "track": c.track, "reverse": c.reverse,
+            "num_kart": c.num_kart, "step_size": c.step_size, "difficulty": c.difficulty,
+        }
 
     def close(self):
-        self.race.stop()
-        del self.race
+        self._stop_race()
         pystk.clean()
 
 
 class STKEnv(gym.Env):
-    """
-    A simple gym compatible STK environment for controlling the kart and interacting with the
-    environment. The goal is to place 1st among other karts.
+    """Gym wrapper around `STKAgent`. Observation: uint8 grayscale frame (H, W).
 
-    Observation:
-        Image of shape `self.observation_shape`.
-
-    Actions:
-        -----------------------------------------------------------------
-        |         ACTIONS               |       POSSIBLE VALUES         |
-        -----------------------------------------------------------------
-        |       Acceleration            |           (0, 1)              |
-        |       Brake                   |           (0, 1)              |
-        |       Steer                   |         (-1, 0, 1)            |
-        |       Fire                    |           (0, 1)              |
-        |       Drift                   |           (0, 1)              |
-        |       Nitro                   |           (0, 1)              |
-        |       Rescue                  |           (0, 1)              |
-        -----------------------------------------------------------------
-
-    References:
-        1. https://blog.paperspace.com/creating-custom-environments-openai-gym
+    Actions (MultiDiscrete):
+        acceleration (0, 1), brake (0, 1), steer (-1, 0, 1), fire (0, 1), drift (0, 1), nitro (0, 1)
     """
 
-    def __init__(self, env: STKAgent):
-        super(STKEnv, self).__init__()
-        self.env = env
-        self.observation_shape = self.env.observation_shape
-        self.observation_space = Box(
-            low=np.zeros(self.env.observation_shape),
-            high=np.full(self.env.observation_shape, 255, dtype=np.float32),
-        )
-
-        # {acceleration, brake, steer, fire, drift, nitro, rescue}
-        self.action_space = MultiDiscrete([2, 2, 3, 2, 2, 2])
+    def __init__(self, agent: STKAgent):
+        super().__init__()
+        self.agent = agent
+        self.observation_space = Box(0, 255, agent.frame_shape, np.uint8)
+        self.action_space = MultiDiscrete(ACTION_SPACE)
 
     def step(self, action):
         if action is not None:
-            assert self.action_space.contains(action), f"Invalid Action {action}"
-        return self.env.step(action)
+            assert self.action_space.contains(np.asarray(action)), f"Invalid action {action}"
+        return self.agent.step(action)
 
     def reset(self):
-        return self.env.reset()
+        return self.agent.reset()
 
     def render(self, mode: str = "human"):
-        return self.env.image
+        return self.agent.image
 
     def get_info(self):
-        return self.env.get_info()
+        return self.agent.get_info()
 
     def get_env_info(self):
-        return self.env.get_env_info()
+        return self.agent.get_env_info()
 
     def close(self):
-        self.env.close()
+        self.agent.close()
 
 
 class STKReward(gym.Wrapper):
+    """Shaped reward, early-end rules and the episode step cap.
+
+    Counters are in sim steps (SkipFrame wraps this, so 2 sim steps = 1 decision).
+    Sets `info["terminal"]` (finish or early end) and `info["truncated"]` (step cap).
+    """
 
     FINISH = 1
     POSITION = 0.5
@@ -276,148 +200,152 @@ class STKReward(gym.Wrapper):
     BACKWARDS = -0.7
     JUMP = -0.3
 
-    def __init__(self, env: STKEnv):
-        # TODO: handle rewards for attachments
-        # TODO: rewards for using powerup - only if it hits other karts
-        # TODO: change value of USE_POWERUP when accounted for hitting other karts
-        super(STKReward, self).__init__(env)
-        self.observation_shape = self.env.observation_shape
-        self.observation_space = Box(
-            low=np.zeros(self.observation_shape),
-            high=np.full(self.observation_shape, 255, dtype=np.float32),
-        )
-        self.reward = 0
+    JUMP_THRESHOLD = 20
+    BACKWARD_THRESHOLD = 50
+    NO_MOVEMENT_THRESHOLD = 5
+    OUT_OF_TRACK_THRESHOLD = 50
+    STUCK_STEPS = 200  # = 100 decisions without 1 m of new progress
+    STUCK_MIN_GAIN = 1.0
+
+    def __init__(self, env: STKEnv, max_steps: int = 4000):
+        super().__init__(env)
+        self.max_steps = max_steps
+        self._reset_counters()
+
+    def _reset_counters(self):
+        self.steps = 0
         self.backward = 0
         self.prevInfo = None
         self.total_jumps = 0
         self.no_movement = 0
-        self.jump_threshold = 20
         self.out_of_track_count = 0
-        self.backward_threshold = 50
-        self.no_movement_threshold = 5
-        self.out_of_track_threshold = 50
+        self.best_distance = 0.0
+        self.since_progress = 0
 
-    def _get_reward(self, action, info):
+    def reset(self, **kwargs):
+        self._reset_counters()
+        return self.env.reset(**kwargs)
 
+    def _get_reward(self, action, info) -> float:
         reward = -0.02
         if self.prevInfo is None:
             self.prevInfo = info
+        prev = self.prevInfo
 
-        #  0             1      2      3     4      5      6
-        # {acceleration, brake, steer, fire, drift, nitro, rescue}
-        # [2,            2,     3,     2,    2,     2,     2]   # action_space
         if action is not None:
             if action[5] and info["nitro"]:
-                reward += STKReward.NITRO
-            if action[4] and info["velocity"] > 10:
-                reward += STKReward.DRIFT
-            if action[3] and info["powerup"].value:
-                reward += STKReward.USE_POWERUP
+                reward += self.NITRO
+            if action[4] and info["speed"] > 10:
+                reward += self.DRIFT
+            if action[3] and info["powerup"]:
+                reward += self.USE_POWERUP
 
         if info["done"]:
-            reward += STKReward.FINISH
+            reward += self.FINISH
 
-        if info["position"] < self.prevInfo["position"]:
-            reward += STKReward.POSITION
-        elif info["position"] > self.prevInfo["position"]:
-            reward -= STKReward.POSITION
+        if info["position"] < prev["position"]:
+            reward += self.POSITION
+        elif info["position"] > prev["position"]:
+            reward -= self.POSITION
 
-        # agent might purposely slow down and speed up again to get rewards, so add the or term
-        if info["velocity"] > (self.prevInfo["velocity"] + 1) or info["velocity"] > 29:
-            reward += STKReward.VELOCITY
+        # agent might slow down and speed up again to farm this, hence the absolute term
+        if info["speed"] > prev["speed"] + 1 or info["speed"] > 29:
+            reward += self.VELOCITY
 
-        if not info["is_inside_track"]:
-            reward += STKReward.OUT_OF_TRACK
+        if not info["on_track"]:
+            reward += self.OUT_OF_TRACK
             self.out_of_track_count += 1
-            if self.out_of_track_count > self.out_of_track_threshold:
-                info["early_end"] = True
+            if self.out_of_track_count > self.OUT_OF_TRACK_THRESHOLD:
                 info["early_end_reason"] = "Outside track"
 
-        delta_dist = info["overall_distance"] - self.prevInfo["overall_distance"]
-        if delta_dist < 0:
-            reward += STKReward.BACKWARDS
+        delta = info["overall_distance"] - prev["overall_distance"]
+        if delta < 0:
+            reward += self.BACKWARDS
             self.backward += 1
-        elif delta_dist == 0:
+        elif delta == 0:
             self.no_movement += 1
-        elif delta_dist > 5:
-            reward += (delta_dist) / 10
-        else:
-            reward += max(0, delta_dist)
+        reward += progress_term(delta, info["track_length"])
 
-        if self.no_movement >= self.no_movement_threshold:
-            reward += STKReward.NO_MOVEMENT
+        if self.no_movement >= self.NO_MOVEMENT_THRESHOLD:
+            reward += self.NO_MOVEMENT
             self.no_movement = 0
 
-        if info["powerup"].value and not self.prevInfo["powerup"].value:
-            reward += STKReward.COLLECT_POWERUP
+        if info["powerup"] and not prev["powerup"]:
+            reward += self.COLLECT_POWERUP
 
-        if info["jumping"] and not self.prevInfo["jumping"]:
-            reward += STKReward.JUMP
+        if info["jumping"] and not prev["jumping"]:
+            reward += self.JUMP
             self.total_jumps += 1
 
-        if self.backward >= self.backward_threshold:
-            info["early_end"] = True
+        if self.backward >= self.BACKWARD_THRESHOLD:
             info["early_end_reason"] = "Going backwards"
-
-        if self.total_jumps > self.jump_threshold:
-            info["early_end"] = True
+        if self.total_jumps > self.JUMP_THRESHOLD:
             info["early_end_reason"] = "Jump threshold reached"
 
-        if info.get("early_end", False):
-            reward += STKReward.EARLY_END
+        if info["overall_distance"] > self.best_distance + self.STUCK_MIN_GAIN:
+            self.best_distance = info["overall_distance"]
+            self.since_progress = 0
+        else:
+            self.since_progress += 1
+            if self.since_progress >= self.STUCK_STEPS:
+                info["early_end_reason"] = "Stuck"
+
+        if info["early_end_reason"] is not None:
+            reward += self.EARLY_END
 
         self.prevInfo = info
-        return np.clip(reward, -5, 5)
+        return float(np.clip(reward, -5, 5))
 
     def step(self, action):
-        state, reward, done, info = self.env.step(action)
-        if len(info) > 1:
-            reward = self._get_reward(action, info)
-            if info.get("early_end", False):
-                done = True
-                print(
-                    f'env_id: {self.env.env.id} - {info.get("early_end_reason", "None")}'
-                )
-        return state, reward, done, info
-
-
-class GrayScaleObservation(gym.ObservationWrapper):
-    def __init__(self, env):
-        super().__init__(env)
-        self.observation_shape = self.env.observation_shape[:2]
-        self.observation_space = Box(
-            low=np.zeros(self.observation_shape),
-            high=np.full(self.observation_shape, 255, dtype=np.float32),
-        )
-        self.transform = T.Grayscale()
-
-    def permute_orientation(self, observation):
-        # permute [H, W, C] array to [C, H, W] tensor
-        observation = np.transpose(observation, (2, 0, 1))
-        return torch.from_numpy(observation)
-
-    def observation(self, obs):
-        return self.transform(self.permute_orientation(obs)).squeeze(dim=0)
+        state, _, _, info = self.env.step(action)
+        self.steps += 1
+        info["early_end_reason"] = None
+        reward = self._get_reward(action, info)
+        info["terminal"] = bool(info["done"] or info["early_end_reason"] is not None)
+        info["truncated"] = bool(not info["terminal"] and self.steps >= self.max_steps)
+        return state, reward, info["terminal"] or info["truncated"], info
 
 
 class SkipFrame(gym.Wrapper):
-    def __init__(self, env, skip):
-        """Return only every `skip`-th frame"""
+    """Repeat each action for `skip` sim steps; reward is the mean over `skip`."""
+
+    def __init__(self, env, skip: int):
         super().__init__(env)
         self._skip = skip
-        self.observation_shape = self.env.observation_shape
-        self.observation_space = Box(
-            low=np.zeros(self.observation_shape),
-            high=np.full(self.observation_shape, 255, dtype=np.float32),
-        )
 
     def step(self, action):
-        """Repeat action, and sum reward"""
         total_reward = 0.0
-        for i in range(self._skip):
-            # Accumulate reward and repeat the same action
+        for _ in range(self._skip):
             obs, reward, done, info = self.env.step(action)
             total_reward += reward
             if done:
                 break
         return obs, total_reward / self._skip, done, info
+
+
+class StateObservation(gym.Wrapper):
+    """Return `{"image": uint8 frame, "state": encoded race facts}` observations."""
+
+    def __init__(self, env):
+        super().__init__(env)
+        self.observation_space = Dict(
+            image=self.env.observation_space,
+            state=Box(-np.inf, np.inf, (STATE_DIM,), np.float32),
+        )
+        self._zero_action = np.zeros(len(ACTION_SPACE), np.float32)
+
+    @property
+    def unwrapped_agent(self) -> STKAgent:
+        return self.unwrapped.agent
+
+    def _obs(self, frame, info, action) -> dict:
+        prev = self._zero_action if action is None else np.asarray(action, np.float32)
+        return {"image": frame, "state": encode_state(info, prev, self.unwrapped_agent.num_karts)}
+
+    def reset(self, **kwargs):
+        frame = self.env.reset(**kwargs)
+        return self._obs(frame, self.unwrapped_agent.get_info(), None)
+
+    def step(self, action):
+        frame, reward, done, info = self.env.step(action)
+        return self._obs(frame, info, action), reward, done, info

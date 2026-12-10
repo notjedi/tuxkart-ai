@@ -1,0 +1,81 @@
+import resource
+
+import numpy as np
+import pystk
+import pytest
+from stable_baselines3.common.vec_env import SubprocVecEnv
+
+from src.env import STKAgent
+from src.features import STATE_DIM
+from src.utils import STK, make_env
+
+pytestmark = pytest.mark.slow
+ARGS = dict(track="lighthouse", kart="tux", reverse=False)
+GO = np.array([1, 0, 1, 0, 0, 0])
+
+
+def test_reset_returns_dict_obs():
+    env = make_env(0, "ld", ARGS)()
+    obs = env.reset()
+    assert obs["image"].shape == (96, 144) and obs["image"].dtype == np.uint8
+    assert obs["state"].shape == (STATE_DIM,)
+    env.close()
+
+
+def test_info_is_from_the_returned_frame():  # bug 4
+    agent = STKAgent(STK.get_graphic_config("ld"), ARGS, 0)
+    agent.reset()
+    for _ in range(30):
+        _, _, _, info = agent.step(GO)
+    fresh = pystk.WorldState()
+    fresh.update()
+    assert info["overall_distance"] > 0
+    assert info["overall_distance"] == pytest.approx(max(0, fresh.players[0].kart.overall_distance))
+    agent.close()
+
+
+def test_reset_starts_a_new_race():
+    env = make_env(0, "ld", ARGS)()
+    env.reset()
+    for _ in range(60):
+        *_, info = env.step(GO)
+    assert info["overall_distance"] > 20
+    env.reset()
+    assert env.unwrapped_agent.get_info()["overall_distance"] < 5
+    env.close()
+
+
+def test_many_resets_are_stable():  # Review Focus 3
+    env = make_env(0, "ld", {**ARGS, "track": None, "reverse": None})()
+    env.reset()
+    rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    for _ in range(10):
+        env.reset()
+        env.step(GO)
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss0 < 300 * 2**20  # bytes on macOS
+    env.close()
+
+
+def test_vec_env_truncates_and_auto_resets():
+    venv = SubprocVecEnv(
+        [make_env(i, "ld", ARGS, max_steps=20) for i in range(2)], start_method="spawn"
+    )
+    venv.reset()
+    for _ in range(10):  # 20 sim steps = 10 decisions
+        obs, _, dones, infos = venv.step(np.tile(GO, (2, 1)))
+    assert dones.all()
+    assert all(i["truncated"] and not i["terminal"] for i in infos)
+    assert infos[0]["terminal_observation"]["image"].shape == (96, 144)
+    assert obs["image"].shape == (2, 96, 144)
+    venv.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ai_kart_heading_is_aligned(reverse):  # Review Focus 2
+    agent = STKAgent(
+        STK.get_graphic_config("ld"), {**ARGS, "reverse": reverse, "ai_controlled": True}, 0
+    )
+    agent.reset()
+    cos = [agent.step(None)[3]["heading_cos"] for _ in range(300)]
+    assert np.mean(cos) > 0.5
+    agent.close()
