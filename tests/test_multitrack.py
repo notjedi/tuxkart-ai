@@ -58,6 +58,37 @@ def test_track_flag_accepts_a_list_or_random():
     assert train.parse_args(["--track", "random"]).track == ["random"]
 
 
+def test_pinned_envs_each_get_one_fixed_track_in_turn():
+    import train
+
+    race_args = {"track": MIX, "kart": "tux", "reverse": False}
+    pinned = [train.env_race_args(race_args, env_id, pin_tracks=True) for env_id in range(6)]
+    assert [a["track"] for a in pinned] == [[t] for t in MIX + MIX]
+    assert all(is_fixed_race(a) for a in pinned)
+    assert race_args["track"] == MIX
+
+
+def test_unpinned_envs_keep_the_whole_mix():
+    import train
+
+    race_args = {"track": MIX, "kart": "tux", "reverse": False}
+    assert train.env_race_args(race_args, 4, pin_tracks=False) == race_args
+
+
+def test_random_track_cannot_be_pinned():
+    import train
+
+    with pytest.raises(ValueError, match="random"):
+        train.env_race_args({"track": ["random"], "kart": "tux", "reverse": False}, 0, pin_tracks=True)
+
+
+def test_pin_tracks_flag_defaults_off():
+    import train
+
+    assert train.parse_args([]).pin_tracks is False
+    assert train.parse_args(["--track", *MIX, "--pin_tracks"]).pin_tracks is True
+
+
 def test_init_from_copies_policy_weights_and_checks_the_vae(tmp_path):
     import train
 

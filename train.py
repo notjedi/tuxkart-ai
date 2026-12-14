@@ -45,6 +45,8 @@ def parse_args(argv=None):
     p.add_argument("--max_steps", type=int, default=4000, help="sim steps per episode (2 per decision)")
     # rollout / PPO
     p.add_argument("--num_envs", type=int, default=8)
+    p.add_argument("--pin_tracks", action="store_true",
+                   help="give env i the track list[i %% n] for good, so resets are fast restarts")
     p.add_argument("--num_steps", type=int, default=defaults.num_steps)
     p.add_argument("--total_steps", type=int, default=10_000_000, help="agent decisions, all envs")
     p.add_argument("--lr", type=float, default=defaults.lr)
@@ -65,6 +67,17 @@ def parse_args(argv=None):
                    help="start a new run from another run's policy weights (same VAE required)")
     p.add_argument("--seed", type=int, default=1337)
     return p.parse_args(argv)
+
+
+def env_race_args(race_args: dict, env_id: int, pin_tracks: bool) -> dict:
+    """Race args for one env. Pinned, env i always races tracks[i % n]: one track per env lets
+    every reset be a ~3 ms restart instead of a ~600 ms rebuild, while the batch still mixes tracks."""
+    if not pin_tracks:
+        return race_args
+    tracks = race_args["track"]
+    if "random" in tracks:
+        raise ValueError("--pin_tracks needs a list of named tracks, not random")
+    return {**race_args, "track": [tracks[env_id % len(tracks)]]}
 
 
 def vae_fingerprint(path: Path) -> str:
@@ -150,7 +163,10 @@ def main(args):
 
     logger = Logger(SummaryWriter(args.log_dir / "ppo"))
     venv = SubprocVecEnv(
-        [make_env(i, args.quality, race_args, args.max_steps) for i in range(args.num_envs)],
+        [
+            make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps)
+            for i in range(args.num_envs)
+        ],
         start_method="spawn",
     )
     eval_venv = None
