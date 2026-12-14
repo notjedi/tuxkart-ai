@@ -81,9 +81,11 @@ class STK:
     ):
         """Build a `pystk.RaceConfig`.
 
-        `track` None or "random" and `kart` None pick at random; `reverse` None picks at
+        `track` may be a list to draw from; None or "random" picks any track; `kart` None picks at random; `reverse` None picks at
         random, otherwise it is honoured.
         """
+        if isinstance(track, (list, tuple)):
+            track = track[0] if len(track) == 1 else choice(track)
         if track in (None, "random"):
             track = choice(STK.TRACKS)
         if kart is None:
@@ -120,6 +122,13 @@ class Logger:
         for key in ("return", "progress", "length"):
             self.writer.add_scalar(f"charts/episode_{key}", np.mean([e[key] for e in episodes]), step)
         self.writer.add_scalar("charts/finish_rate", np.mean([e["finished"] for e in episodes]), step)
+        by_track = {}
+        for e in episodes:
+            by_track.setdefault(e.get("track", "unknown"), []).append(e)
+        if len(by_track) > 1:
+            for track, eps in by_track.items():
+                self.writer.add_scalar(f"tracks/{track}/progress", np.mean([e["progress"] for e in eps]), step)
+                self.writer.add_scalar(f"tracks/{track}/return", np.mean([e["return"] for e in eps]), step)
         reasons = {}
         for e in episodes:
             reasons[e["reason"]] = reasons.get(e["reason"], 0) + 1

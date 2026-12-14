@@ -35,7 +35,8 @@ def parse_args(argv=None):
     defaults = PPOConfig()
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     # environment
-    p.add_argument("--track", type=str, choices=STK.TRACKS + ["random"], default="lighthouse")
+    p.add_argument("--track", type=str, nargs="+", choices=STK.TRACKS + ["random"], default=["lighthouse"],
+                   help="one or more tracks to draw from each episode, or random")
     p.add_argument("--kart", type=str, choices=STK.KARTS + ["random"], default="tux")
     p.add_argument("--reverse", type=_reverse, default=False, help="true, false or random")
     p.add_argument("--num_karts", type=int, default=5)
@@ -60,6 +61,8 @@ def parse_args(argv=None):
     p.add_argument("--save_dir", type=Path, default=ROOT / "models")
     p.add_argument("--log_dir", type=Path, default=ROOT / "tensorboard")
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--init_from", type=Path, default=None,
+                   help="start a new run from another run's policy weights (same VAE required)")
     p.add_argument("--seed", type=int, default=1337)
     return p.parse_args(argv)
 
@@ -77,6 +80,13 @@ def check_vae_match(ckpt: dict, vae_path: Path):
             f"{vae_path} is a different VAE from the one this policy was trained with; "
             "its latents would not mean what the policy expects"
         )
+
+
+def init_model_from(model, ckpt_path: Path, vae_path: Path, device):
+    """Copy policy weights from another run's checkpoint (curriculum warm start)."""
+    ckpt = load_checkpoint(ckpt_path, device)
+    check_vae_match(ckpt, vae_path)
+    model.load_state_dict(ckpt["model"])
 
 
 def load_vae(path: Path, device) -> SmallVAE:
@@ -123,6 +133,9 @@ def main(args):
         optimizer.load_state_dict(ckpt["optimizer"])
         update, global_step, best_return = ckpt["update"], ckpt["global_step"], ckpt["best_return"]
         print(f"resumed from update {update}, step {global_step}")
+    elif args.init_from is not None:
+        init_model_from(model, args.init_from, args.vae_path, policy_device)
+        print(f"initialised policy from {args.init_from}")
 
     def save(path: Path):
         config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}

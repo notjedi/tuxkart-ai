@@ -20,6 +20,21 @@ WARMUP_STEPS = 10
 NITRO_PICKUP_RADIUS = 1.0
 
 
+def is_fixed_race(race_args: dict) -> bool:
+    """True when every race is identical (one track, one kart, one direction).
+
+    Then a reset can use `race.restart()` (~3 ms) instead of rebuilding the race (~600 ms).
+    """
+    track = race_args.get("track")
+    if isinstance(track, (list, tuple)):
+        track = track[0] if len(track) == 1 else None
+    return (
+        track not in (None, "random")
+        and race_args.get("kart") is not None
+        and race_args.get("reverse", False) is not None
+    )
+
+
 class STKAgent:
     """Owns the pystk process state: one race at a time, restartable in place.
 
@@ -33,12 +48,7 @@ class STKAgent:
         pystk.init(graphics)
         self.id = env_id
         self.race_args = dict(race_args)
-        # with no random fields every race is identical, so reset can use race.restart()
-        self.fixed_race = (
-            self.race_args.get("track") not in (None, "random")
-            and self.race_args.get("kart") is not None
-            and self.race_args.get("reverse", False) is not None
-        )
+        self.fixed_race = is_fixed_race(self.race_args)
         self.frame_shape = (graphics.screen_height, graphics.screen_width)
         self.race = None
         self.config = None
@@ -126,6 +136,7 @@ class STKAgent:
         finish_time = float(kart.finish_time)
         return {
             "id": self.id,
+            "track": self.config.track,
             "done": finish_time > 0,
             "finish_time": finish_time,
             "nitro": self._near_nitro(location),

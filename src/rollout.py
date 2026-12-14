@@ -39,6 +39,7 @@ def _episode_stats(info: dict, ep_return: float, ep_length: int) -> dict:
     else:
         reason = "unknown"
     return {
+        "track": info.get("track", "unknown"),
         "return": float(ep_return),
         "length": int(ep_length),
         "progress": float(info.get("progress", 0.0)),
