@@ -103,3 +103,10 @@ def test_init_from_copies_policy_weights_and_checks_the_vae(tmp_path):
         assert torch.equal(a, b)
     with pytest.raises(ValueError, match="different VAE"):
         train.init_model_from(target, tmp_path / "ppo.pth", tmp_path / "other_vae.pth", torch.device("cpu"))
+
+
+def test_stick_episodes_flag_defaults_to_one():
+    import train
+
+    assert train.parse_args([]).stick_episodes == 1
+    assert train.parse_args(["--stick_episodes", "4"]).stick_episodes == 4

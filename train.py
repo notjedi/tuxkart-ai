@@ -47,6 +47,8 @@ def parse_args(argv=None):
     p.add_argument("--num_envs", type=int, default=8)
     p.add_argument("--pin_tracks", action="store_true",
                    help="give env i the track list[i %% n] for good, so resets are fast restarts")
+    p.add_argument("--stick_episodes", type=int, default=1,
+                   help="with several tracks, race each drawn track this many episodes before drawing again")
     p.add_argument("--num_steps", type=int, default=defaults.num_steps)
     p.add_argument("--total_steps", type=int, default=10_000_000, help="agent decisions, all envs")
     p.add_argument("--lr", type=float, default=defaults.lr)
@@ -164,7 +166,8 @@ def main(args):
     logger = Logger(SummaryWriter(args.log_dir / "ppo"))
     venv = SubprocVecEnv(
         [
-            make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps)
+            make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps,
+                     args.stick_episodes)
             for i in range(args.num_envs)
         ],
         start_method="spawn",

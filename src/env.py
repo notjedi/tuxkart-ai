@@ -42,13 +42,18 @@ class STKAgent:
     :param race_args: keyword arguments for `STK.get_race_config`; random fields are
         drawn again on every reset
     :param env_id: id used in logs
+    :param stick_episodes: when races vary, keep each drawn race for this many episodes
+        (restarting it in place) before drawing a new one; 1 draws every episode
     """
 
-    def __init__(self, graphics: pystk.GraphicsConfig, race_args: dict, env_id: int = 0):
+    def __init__(self, graphics: pystk.GraphicsConfig, race_args: dict, env_id: int = 0,
+                 stick_episodes: int = 1):
         pystk.init(graphics)
         self.id = env_id
         self.race_args = dict(race_args)
         self.fixed_race = is_fixed_race(self.race_args)
+        self.stick_episodes = max(1, int(stick_episodes))
+        self._restarts_left = 0
         self.frame_shape = (graphics.screen_height, graphics.screen_width)
         self.race = None
         self.config = None
@@ -88,10 +93,12 @@ class STKAgent:
         self.image = to_gray(np.asarray(self.race.render_data[0].image))
 
     def reset(self) -> np.ndarray:
-        if self.race is not None and self.fixed_race:
+        if self.race is not None and (self.fixed_race or self._restarts_left > 0):
             self.race.restart()  # ~3 ms vs ~600 ms for a rebuild
+            self._restarts_left -= 1
         else:
             self._start_new_race()
+            self._restarts_left = self.stick_episodes - 1
         self._set_action([1, 0, 1, 0, 0, 0])
         for _ in range(WARMUP_STEPS):
             self._advance()

@@ -120,6 +120,21 @@ def test_fixed_race_reset_is_fast():  # race.restart() instead of a full rebuild
     env.close()
 
 
+@pytest.mark.parametrize("stick, builds", [(1, 4), (3, 1)])
+def test_mixed_tracks_keep_one_race_for_stick_episodes(stick, builds):
+    mix = dict(ARGS, track=["lighthouse", "zengarden"])
+    env = make_env(0, "ld", mix, stick_episodes=stick)()
+    env.reset()
+    agent = env.unwrapped_agent
+    built, start_new_race = [], agent._start_new_race
+    agent._start_new_race = lambda: (built.append(1), start_new_race())
+    for _ in range(4):
+        env.reset()
+        assert agent.get_info()["overall_distance"] < 5
+    assert len(built) == builds
+    env.close()
+
+
 def test_restart_after_finishing_starts_a_clean_race():  # final review Important 3
     agent = STKAgent(STK.get_graphic_config("ld"), {**ARGS, "ai_controlled": True}, 0)
     agent.reset()

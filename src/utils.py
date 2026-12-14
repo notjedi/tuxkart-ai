@@ -145,7 +145,8 @@ class Logger:
         self.writer.add_scalar("charts/eval_progress", episode["progress"], step)
 
 
-def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps: int = 4000):
+def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps: int = 4000,
+             stick_episodes: int = 1):
     """Return a thunk that builds the full env stack (used by SubprocVecEnv workers).
 
     Stack: STKAgent -> STKEnv -> STKReward(max_steps) -> SkipFrame(2) -> StateObservation.
@@ -154,7 +155,7 @@ def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps
     def _init():
         from src.env import SkipFrame, StateObservation, STKAgent, STKEnv, STKReward
 
-        agent = STKAgent(STK.get_graphic_config(quality), race_args or {}, env_id)
+        agent = STKAgent(STK.get_graphic_config(quality), race_args or {}, env_id, stick_episodes)
         env = STKReward(STKEnv(agent), max_steps=max_steps)
         env = SkipFrame(env, 2)
         return StateObservation(env)
