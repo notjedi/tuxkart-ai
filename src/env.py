@@ -217,7 +217,7 @@ class STKReward(gym.Wrapper):
     JUMP_THRESHOLD = 20
     BACKWARD_THRESHOLD = 50
     NO_MOVEMENT_THRESHOLD = 5
-    OUT_OF_TRACK_THRESHOLD = 50
+    OUT_OF_TRACK_THRESHOLD = 50  # consecutive sim steps (= 25 decisions, ~2.25 s of game time)
     STUCK_STEPS = 200  # = 100 decisions without 1 m of new progress
     STUCK_MIN_GAIN = 1.0
 
@@ -266,7 +266,9 @@ class STKReward(gym.Wrapper):
         if info["speed"] > prev["speed"] + 1 or info["speed"] > 29:
             reward += self.VELOCITY
 
-        if not info["on_track"]:
+        if info["on_track"]:
+            self.out_of_track_count = 0  # only a continuous stretch off the track ends an episode
+        else:
             reward += self.OUT_OF_TRACK
             self.out_of_track_count += 1
             if self.out_of_track_count > self.OUT_OF_TRACK_THRESHOLD:
