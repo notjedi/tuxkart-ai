@@ -31,6 +31,7 @@ def parse_args(argv=None):
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--stochastic", action="store_true", help="sample actions instead of the mode")
     p.add_argument("--render", action="store_true", help="show the agent's frames in a window")
+    p.add_argument("--fps", type=float, default=0, help="with --render, show at most this many frames/s (0: as fast as possible)")
     p.add_argument("--device", type=str, default="auto", help="VAE device; the policy runs on cpu")
     return p.parse_args(argv)
 
@@ -53,9 +54,14 @@ def main(args):
         view = plt.imshow(torch.zeros(96, 144), cmap="gray", vmin=0, vmax=255)
         plt.axis("off")
 
+        import time
+
+        frame_time, last = (1 / args.fps if args.fps > 0 else 0), [time.perf_counter()]
+
         def on_frame(image):
             view.set_data(image)
-            plt.pause(0.001)
+            plt.pause(max(0.001, frame_time - (time.perf_counter() - last[0])))
+            last[0] = time.perf_counter()
 
     race_args = {"track": args.track, "kart": args.kart, "reverse": args.reverse, "num_karts": args.num_karts}
     venv = SubprocVecEnv([make_env(0, args.quality, race_args, args.max_steps)], start_method="spawn")
