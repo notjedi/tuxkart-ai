@@ -17,13 +17,15 @@ from src.features import (
 )
 from src.geometry import TrackGeometry
 
-BASE = dict(position=1, powerup=0, attachment=9, forward_speed=15.0, side_speed=0.0)
-COAST = np.array([1, 1, 0, 0, 0])
+BASE = dict(position=1, powerup=0, attachment=9, forward_speed=15.0, side_speed=0.0,
+            powerup_count=0, attachment_time=0.0, shield_time=0.0, jumping=False, drift_time=0.0, rescuing=False,
+            rival_near=0.0, rival_side=0.0)
+COAST = np.array([1, 1, 0, 0, 0, 0])
 
 
 def test_shape_dtype():
     s = encode_state(BASE, COAST, 5)
-    assert s.shape == (STATE_DIM,) == (26,) and s.dtype == np.float32
+    assert s.shape == (STATE_DIM,) == (35,) and s.dtype == np.float32
 
 
 def test_state_uses_only_what_a_player_knows():  # no track geometry, lap progress or pickup radar
@@ -59,8 +61,8 @@ def test_speed_change_is_zero_without_a_previous_step_and_clipped():
 
 
 def test_previous_action_is_centred():
-    np.testing.assert_allclose(encode_state(BASE, np.array([2, 0, 1, 0, 1]), 5)[21:], [1, -1, 1, 0, 1])
-    np.testing.assert_allclose(encode_state(BASE, COAST, 5)[21:], 0)
+    np.testing.assert_allclose(encode_state(BASE, np.array([2, 0, 1, 0, 1, 1]), 5)[21:27], [1, -1, 1, 0, 1, 1])
+    np.testing.assert_allclose(encode_state(BASE, COAST, 5)[21:27], 0)
 
 
 def test_local_velocity_splits_forward_and_right():
@@ -71,12 +73,12 @@ def test_local_velocity_splits_forward_and_right():
 
 
 def test_drive_head_never_brakes_and_accelerates_together():
-    assert ACTION_SPACE == (3, 3, 2, 2, 2)
-    brake, coast, go = (action_to_controls([d, 1, 0, 0, 0]) for d in range(3))
+    assert ACTION_SPACE == (3, 3, 2, 2, 2, 2)
+    brake, coast, go = (action_to_controls([d, 1, 0, 0, 0, 0]) for d in range(3))
     assert (brake["acceleration"], brake["brake"]) == (0.0, True)
     assert (coast["acceleration"], coast["brake"]) == (0.0, False)
     assert (go["acceleration"], go["brake"]) == (1.0, False)
-    c = action_to_controls([2, 0, 1, 0, 1])
+    c = action_to_controls([2, 0, 1, 0, 1, 0])
     assert (c["steer"], c["fire"], c["drift"], c["nitro"]) == (-1.0, True, False, True)
 
 
@@ -181,3 +183,20 @@ def test_a_real_shortcut_is_caught_up_with():
 def test_karts_moved_to_the_middle_are_counted_from_there():
     d = tracker(me=1)
     np.testing.assert_allclose(d.update(at(870.0, 860.0, 5.0)), [870.0, 860.0, 885.0])
+
+
+def test_what_the_screen_shows_is_encoded():
+    info = {**BASE, "powerup_count": 3, "attachment_time": 25.0, "shield_time": 5.0, "jumping": True, "drift_time": 1.5,
+            "rescuing": True, "rival_near": 0.8, "rival_side": -0.3}
+    np.testing.assert_allclose(encode_state(info, COAST, 5)[27:], [1, 2.5, 0.5, 1, 0.5, 1, 0.8, -0.3], rtol=1e-6)
+
+
+def test_a_carried_kart_stands_still_until_it_lands():
+    nodes = np.array([[[0, 0, 100.0 * i], [0, 0, 100.0 * (i + 1)]] for i in range(4)])
+    ends = np.array([[100.0 * i, 100.0 * (i + 1)] for i in range(4)])
+    d = PathDistance(TrackGeometry(nodes, np.full((4, 1), 10.0)), ends, 400.0, me=0)
+    at = lambda z: [np.array([0.0, 0, z])]
+    d.update(at(150.0))
+    assert d.update(at(50.0), held=0)[0] == pytest.approx(150)
+    assert d.update(at(50.0), landed=0)[0] == pytest.approx(50)
+    assert d.update(at(250.0), landed=0)[0] <= 50 + PathDistance.MAX_STEP  # no ground won by a rescue

@@ -79,3 +79,71 @@ def objects_of(state, me: int) -> list:
     """(kind, instance id, location) of every item and rival in a `pystk.WorldState`."""
     items = [(kind_of(i), int(i.id), i.location) for i in state.items if kind_of(i)]
     return items + [("rival", KART_CLASS << 24 | int(k.id), k.location) for k in state.karts if k.id != me]
+
+
+BANANA_GIVES = (0, 1, 2)  # pystk.Attachment.Type: parachute, anvil, bomb
+BOMB, NO_ATTACHMENT, SHIELD = 2, 9, 6
+
+
+class ItemEvents:
+    """What happened to this kart and the things on the road. Call once per sim step.
+
+    Items stay in the game's list when they are taken, so touching one is judged by distance, and the same
+    one does not count again for `AGAIN` steps.
+    """
+
+    REACH = 1.5  # metres
+    AGAIN = 90  # sim steps, ~4 s
+    OWN_BOMB = 22  # sim steps we must have had a bomb, so that throwing it back and forth earns nothing
+
+    def __init__(self):
+        self.counts = {"nitro": 0, "bananas": 0, "bombs_passed": 0}
+        self.known, self.kinds, self.places = -1, [], np.zeros((0, 3))
+        self.taken = {}
+        self.t = self.bomb_steps = 0
+        self.attachments = None
+
+    def update(self, items, location, me: int, attachments) -> set:
+        """Names from `counts` of what just happened. `me`: index into `attachments`, one per kart."""
+        self.t += 1
+        if len(items) != self.known:  # karts drop gum, so the list changes
+            self.known, self.kinds = len(items), [kind_of(i) for i in items]
+            self.gum = [i.type == pystk.Item.Type.BUBBLEGUM for i in items]
+            self.places = np.array([i.location for i in items], np.float64).reshape(-1, 3)
+        old, new, happened = self.attachments, list(attachments), set()
+        near = np.flatnonzero(np.linalg.norm(self.places - np.asarray(location, np.float64), axis=1) < 2 * self.REACH)
+        gap = {i: float(np.linalg.norm(self.places[i] - location)) for i in near}
+        for i, distance in gap.items():
+            if distance < self.REACH and self.t - self.taken.get(i, -10**6) > self.AGAIN:
+                self.taken[i] = self.t
+                if self.kinds[i] == "nitro":
+                    happened.add("nitro")
+                elif self.gum[i] and new[me] != SHIELD:
+                    happened.add("bananas")
+        if old is not None:
+            if old[me] == NO_ATTACHMENT and new[me] in BANANA_GIVES and any(self.kinds[i] == "banana" for i in gap):
+                happened.add("bananas")
+            given = any(n == BOMB and o != BOMB for k, (o, n) in enumerate(zip(old, new)) if k != me)
+            if old[me] == BOMB and new[me] != BOMB and given and self.bomb_steps >= self.OWN_BOMB:
+                happened.add("bombs_passed")
+        self.bomb_steps = self.bomb_steps + 1 if new[me] == BOMB else 0
+        self.attachments = new
+        for name in happened:
+            self.counts[name] += 1
+        return happened
+
+
+def rival_ahead(location, front, rivals) -> tuple:
+    """(near, side) of the nearest rival in front, as a player sees it: near 1 = touching, 0 = `MAX_DISTANCE`
+    away or nobody; side -1 = left, 0 = straight ahead, 1 = right. Rivals behind are not reported."""
+    location, front = np.asarray(location, np.float64), np.asarray(front, np.float64)
+    nose = (front - location)[[0, 2]]
+    nose = nose / max(np.linalg.norm(nose), 1e-8)
+    best = (0.0, 0.0)
+    for rival in rivals:
+        gap = (np.asarray(rival, np.float64) - location)[[0, 2]]
+        ahead, right, distance = float(gap @ nose), float(gap[0] * nose[1] - gap[1] * nose[0]), float(np.linalg.norm(gap))
+        near = 1 - distance / MAX_DISTANCE
+        if ahead > 0 and near > best[0]:
+            best = (near, right / max(distance, 1e-8))
+    return best

@@ -20,6 +20,7 @@ from src.model import ActorCritic
 from src.ppo import PPOConfig, RolloutBuffer, ppo_update
 from src.rollout import ObsEncoder, RolloutCollector
 from src.runlog import RunLog
+from src.starts import STARTS
 from src.utils import STK, make_env, parse_reverse
 
 ROOT = Path(__file__).absolute().parent
@@ -46,8 +47,10 @@ def parse_args(argv=None):
     p.add_argument("--stick_episodes", type=int, default=1,
                    help="race each drawn track (and direction, with --reverse random) this many episodes "
                         "before drawing again; a new draw takes ~0.6 s")
-    p.add_argument("--item_starts", type=float, default=0.0,
-                   help="share of episodes that start just before an item box, with rivals around")
+    p.add_argument("--starts", choices=["mix", "grid"], default="mix",
+                   help="mix: short practice drives and full races in the shares of src/starts.py; grid: only races")
+    p.add_argument("--pickup_bonus_until", type=float, default=0.5,
+                   help="share of the run after which boxes and nitro earn nothing; fades from the start")
     p.add_argument("--num_steps", type=int, default=defaults.num_steps)
     p.add_argument("--total_steps", type=int, default=10_000_000, help="agent decisions, all envs")
     p.add_argument("--lr", type=float, default=defaults.lr)
@@ -176,7 +179,7 @@ def main(args):
     venv = SubprocVecEnv(
         [
             make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps,
-                     args.stick_episodes, args.item_starts, encoder.detail)
+                     args.stick_episodes, STARTS if args.starts == "mix" else None, encoder.detail)
             for i in range(args.num_envs)
         ],
         start_method="spawn",
@@ -187,6 +190,8 @@ def main(args):
         collector.reset()
         buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim, state_size=model.state_size)
         while global_step < args.total_steps:
+            fade = max(0.0, 1 - global_step / max(args.pickup_bonus_until * args.total_steps, 1))
+            venv.env_method("set_pickup_bonus", fade)
             start = time.perf_counter()
             episodes = collector.collect(buffer)
             collect_time = time.perf_counter() - start
@@ -197,7 +202,7 @@ def main(args):
             update += 1
             log.episodes(episodes, global_step)
             log.update(stats, {"sps": batch / total_time, "collect_sps": batch / collect_time}, global_step)
-            races = [e["return"] for e in episodes if e.get("start") != "item"]
+            races = [e["return"] for e in episodes if e.get("start") in (None, "grid")]
             mean_return = np.mean(races) if races else float("nan")
             print(
                 f"update {update:5d}  step {global_step:9d}  sps {batch / total_time:6.0f}  episodes {len(episodes):3d}  "

@@ -13,6 +13,7 @@ from torch import nn
 from src.features import ACCELERATE, BRAKE, COAST
 from src.geometry import TrackGeometry
 from src.items import CELLS, FAR, ITEM_LABELS, KINDS, item_labels, item_map, nearness, objects_of
+from src.starts import bends
 from src.utils import STK
 
 AHEAD = (5, 10, 20, 30, 40)  # metres along the road
@@ -28,7 +29,7 @@ DETAIL = 2  # the game renders this many times larger for encoders that see colo
 GROUPS = {  # share of every training batch; fixed on purpose
     "sharp turn": 0.25, "box or nitro": 0.20, "banana": 0.20, "rival": 0.15, "lost": 0.10, "normal": 0.10,
 }
-STARTS = {"anywhere": 0.25, "box": 0.1, "nitro": 0.1, "banana": 0.2, "bend": 0.2, "lost": 0.15}  # when recording
+RECORD_STARTS = {"anywhere": 0.25, "box": 0.1, "nitro": 0.1, "banana": 0.2, "bend": 0.2, "lost": 0.15}  # when recording
 
 
 class RoadPath:
@@ -113,25 +114,15 @@ class RoadDriver:
         if self.burst > 0:
             self.burst -= 1
             steer = self.random_steer
-        return np.array([drive, steer, 0, 0, 0])
+        return np.array([drive, steer, 0, 0, 0, 0])
 
 
 DRIVE = 60  # decisions (~5 s) before the next random start, so no part of a lap is out of reach
 
 
-def bends(agent, road: RoadPath) -> list:
-    """Metres along the track of every point where the road turns by more than 30 degrees within 25 m."""
-    out = []
-    for distance in np.arange(0, agent.track_length, 5.0):
-        (_, a), (_, b) = agent._spot(distance, 0), agent._spot(distance + 25, 0)
-        if abs(np.arctan2(a[2] * b[0] - a[0] * b[2], a[0] * b[0] + a[2] * b[2])) > np.pi / 6:
-            out.append(float(distance))
-    return out
-
-
 def start_somewhere(agent, rng, places: dict) -> str:
     """Move the kart to the start of a short drive, more often to where rare things are. Returns the kind."""
-    kind = str(rng.choice(list(STARTS), p=list(STARTS.values())))
+    kind = str(rng.choice(list(RECORD_STARTS), p=list(RECORD_STARTS.values())))
     if kind == "lost":  # beside the road, or on it but turned away
         beside = rng.random() < 0.5
         side = rng.choice([-1, 1]) * rng.uniform(1.0, 1.6) if beside else rng.uniform(-0.9, 0.9)
@@ -179,7 +170,7 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
             env.reset()
             if road is None:
                 road = RoadPath(np.asarray(agent.track.path_nodes), np.asarray(agent.track.path_width), reverse)
-                places = {**agent.find_items(), "bend": bends(agent, road)}
+                places = {**agent.find_items(), "bend": bends(agent)}
             start_somewhere(agent, rng, places)
             driver, info = RoadDriver(rng), agent.get_info()
             best, since, off = info["overall_distance"], 0, 0

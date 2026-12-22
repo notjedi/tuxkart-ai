@@ -4,16 +4,17 @@ import pytest
 
 from src.env import SkipFrame, STKReward
 
-GO = np.array([2, 1, 0, 0, 0])
-IDLE = dict(position=3, on_track=True, done=False, finish_time=0.0, practice=False, hits=0,
-            items=dict(pickups=0, uses=0, hits=0))
+GO = np.array([2, 1, 0, 0, 0, 0])
+IDLE = dict(position=3, on_track=True, done=False, finish_time=0.0, practice=False, start="grid", hits=0,
+            items=dict(pickups=0, uses=0, hits=0), happened=set(), drifts=0, rescues=0, rescuing=False)
+PRACTICE = dict(practice=True, start="bend")
 
 
 class ScriptedEnv(gym.Env):
     """Replays a list of per-step info overrides; the kart moves 1 m forward per step by default."""
 
     observation_space = gym.spaces.Box(0, 255, (1,), np.uint8)
-    action_space = gym.spaces.MultiDiscrete([3, 3, 2, 2, 2])
+    action_space = gym.spaces.MultiDiscrete([3, 3, 2, 2, 2, 2])
 
     def __init__(self, script):
         self.script, self.t, self.distance = list(script), 0, 10.0
@@ -171,8 +172,43 @@ def test_a_real_hit_pays_and_pressing_fire_does_not():
 
 
 def test_practice_is_cut_off_without_a_finish_bonus():
-    _, info = play([{"practice": True}] * 5 + [{"practice": True, "done": True, "finish_time": 9.0}])
+    _, info = play([PRACTICE] * 5 + [{**PRACTICE, "done": True, "finish_time": 9.0}])
     assert info["truncated"] and not info["terminal"] and "finish" not in info["summary"]["reward_parts"]
-    assert info["finish_time"] == 0.0 and info["summary"]["start"] == "item"
-    _, info = play([{"practice": True}] * 600)
+    assert info["finish_time"] == 0.0 and info["summary"]["start"] == "bend"
+    _, info = play([PRACTICE] * 600)
     assert info["truncated"] and info["summary"]["reward_parts"]["time"] == pytest.approx(STKReward.TIME * STKReward.PRACTICE_STEPS)
+
+
+def test_bananas_cost_and_passing_the_bomb_pays():
+    base = play([{}, {}])[0][1]
+    assert play([{}, {"happened": {"bananas"}}])[0][1] - base == pytest.approx(STKReward.BANANA)
+    assert play([{}, {"happened": {"bombs_passed"}}])[0][1] - base == pytest.approx(STKReward.PASS_BOMB)
+
+
+def test_pickup_bonus_fades_out():
+    script = [{}, {"items": dict(pickups=1, uses=0, hits=0), "happened": {"nitro"}}, {"items": dict(pickups=1, uses=0, hits=0)}]
+    for share in (1.0, 0.25, 0.0):
+        env = STKReward(ScriptedEnv(script), max_steps=100)
+        env.set_pickup_bonus(share)
+        env.reset()
+        first, got, after = (env.step(GO)[1] for _ in range(3))
+        assert got - after == pytest.approx(share * (STKReward.BOX + STKReward.NITRO))
+
+
+def test_a_rescue_costs_only_time_and_ground():
+    lost = [{"on_track": False}] * 140
+    carried = [{"rescuing": True, "rescues": 1, "metres": -1.0, "on_track": False}] * 28
+    back = [{"rescues": 1}] * 40
+    rewards, info = play(lost + carried + back)
+    assert info["early_end_reason"] is None  # the clock for being off the road starts again
+    assert set(np.round(rewards[140:168], 6)) == {STKReward.TIME}
+    assert rewards[168] == pytest.approx(STKReward.TIME)  # ground already covered earns nothing
+
+
+def test_rescues_put_off_being_stuck_but_not_forever():
+    still = lambda n: [{"metres": 0.0, "rescues": n}]
+    _, info = play(still(0) * 100 + still(1) * 250)
+    assert info["early_end_reason"] is None
+    script = [step for n in range(100) for step in still(n) * 70]
+    rewards, info = play(script)
+    assert info["early_end_reason"] == "Stuck" and len(rewards) <= 3 * STKReward.STUCK_STEPS + 2

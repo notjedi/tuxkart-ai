@@ -11,6 +11,7 @@ import numpy as np
 import pystk
 from gym.spaces import Box, Dict, MultiDiscrete
 
+from src.buttons import Buttons
 from src.features import (
     ACCELERATE,
     ACTION_SPACE,
@@ -26,7 +27,8 @@ from src.features import (
     progress_term,
 )
 from src.geometry import TrackGeometry
-from src.items import kind_of
+from src.items import ItemEvents, kind_of, rival_ahead
+from src.starts import choose, find_places, go
 from src.utils import STK
 
 WARMUP_STEPS = 10
@@ -56,12 +58,15 @@ class STKAgent:
     :param env_id: id used in logs
     :param stick_episodes: when races vary, keep each drawn race for this many episodes
         (restarting it in place) before drawing a new one; 1 draws every episode
-    :param item_starts: share of episodes that start just before an item box or banana, with the
-        rivals around ("practice"); the rest start on the grid
+    :param starts: share of episodes per kind of start, see `src.starts.STARTS`; all but "grid" are short
+        practice drives. None = always the grid
     """
 
+    BIRD_JUMP = 20.0  # metres in one sim step: only the rescue bird does that
+    BIRD_LANDS = 10  # sim steps from that jump until the kart is down
+
     def __init__(self, graphics: pystk.GraphicsConfig, race_args: dict, env_id: int = 0,
-                 stick_episodes: int = 1, item_starts: float = 0.0):
+                 stick_episodes: int = 1, starts: dict = None):
         pystk.init(graphics)
         self.id = env_id
         self.race_args = dict(race_args)
@@ -81,9 +86,13 @@ class STKAgent:
         self.geometry = None
         self.tracker = None
         self.distances = None
-        self.item_starts = item_starts
-        self.item_places = []
-        self.practice = False
+        self.starts, self.places = starts or {"grid": 1.0}, {}
+        self.start = "grid"
+        self.buttons, self.events = Buttons(), ItemEvents()
+        self.happened = set()
+        self.carried = 0  # sim steps until a kart the bird moved far away is down again
+        self.last_on_track = None  # metres along the track where the kart last was on the road
+        self.last_location = None
         self.hits = HitDetector()
         self.new_hits = 0
         self.image = np.zeros(self.frame_shape, np.uint8)
@@ -95,9 +104,12 @@ class STKAgent:
             self.race = None
 
     def _set_action(self, action):
-        for name, value in action_to_controls(action).items():
+        controls = action_to_controls(action)
+        speed = float(np.linalg.norm(self.state.players[0].kart.velocity)) if self.state.players else 0.0
+        controls["drift"], controls["rescue"] = self.buttons.press(
+            controls["drift"], controls["steer"] != 0, controls["rescue"], speed)
+        for name, value in controls.items():
             setattr(self.action, name, value)
-        self.action.rescue = False
 
     def _advance(self, action=None):
         if self.ai_controlled:
@@ -111,10 +123,39 @@ class STKAgent:
         view = self.race.render_data[0]
         self.image = picture(np.asarray(view.image), np.asarray(view.depth), self.detail)
 
+    @property
+    def practice(self) -> bool:
+        return self.start != "grid"
+
+    def _follow_bird(self, me: int) -> dict:
+        """Which kart distance to hold or to believe while a rescue moves this kart.
+
+        The game brings a kart back to the last place it remembers. After a practice start, which moves karts by
+        hand, that is hundreds of metres away, so there the kart is put down where it left the road instead.
+        """
+        where = np.array(self.state.karts[me].location, np.float64)
+        jumped = self.last_location is not None and np.linalg.norm(where - self.last_location) > self.BIRD_JUMP
+        self.last_location = where
+        if self.carried == 0 and not jumped:
+            return {}
+        self.carried = self.BIRD_LANDS if self.carried == 0 else self.carried - 1
+        if self.carried:
+            return {"held": me}
+        if self.practice:
+            self._place(self.state.karts[me].id, self.last_on_track - 5.0, 0.0)
+            self.state.update()
+            self.last_location = np.array(self.state.karts[me].location, np.float64)
+        return {"landed": me}
+
     def _track_distances(self):
-        karts = self.state.karts
-        self.distances = self.tracker.update([k.location for k in karts])
         me = self._me()
+        bird = self._follow_bird(me)
+        karts = self.state.karts
+        self.distances = self.tracker.update([k.location for k in karts], **bird)
+        here = karts[me]
+        if self.last_on_track is None or not bird and self.geometry.query(np.asarray(here.location), np.asarray(here.front)).on_track:
+            self.last_on_track = float(self.distances[me])
+        self.happened = self.events.update(self.state.items, here.location, me, [int(k.attachment.type) for k in karts])
         nose = np.asarray(karts[me].front, np.float64) - np.asarray(karts[me].location, np.float64)
         self.new_hits = self.hits.update(
             me, bool(self.action.fire), [int(k.powerup.type) for k in karts], [int(k.attachment.type) for k in karts],
@@ -131,17 +172,21 @@ class STKAgent:
         else:
             self._start_new_race()
             self._restarts_left = self.stick_episodes - 1
-        self._set_action((ACCELERATE, 1, 0, 0, 0))
-        self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length)
-        self.practice = bool(self.item_places) and np.random.random() < self.item_starts
+        self.buttons, self.events = Buttons(), ItemEvents()
+        self._set_action((ACCELERATE, 1, 0, 0, 0, 0))
+        self.start = choose(self.starts, self.places)
+        self.carried, self.last_location, self.last_on_track = 0, None, None
         warmup = WARMUP_STEPS
         if self.practice:
             for _ in range(3):
-                self._advance()
-            self._move_to_item()
+                self.race.step(self.action)
+            self.state.update()
+            self.start = go(self, self.start, self.places)
+            self.state.update()
             warmup = 5
+        self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length, self._me() if self.practice else None)
         for _ in range(warmup):
-            self.hits = HitDetector()  # nothing before the first decision counts
+            self.hits, self.events = HitDetector(), ItemEvents()  # nothing before the first decision counts
             self._advance()
         return self.image
 
@@ -177,7 +222,7 @@ class STKAgent:
         where, ahead = self._spot(distance, side)
         where = where + [0, 0.5, 0]
         yaw = np.arctan2(ahead[0], ahead[2]) + turn
-        self.state.set_kart_location(kart_id, where.tolist(), [0.0, float(np.sin(yaw / 2)), 0.0, float(np.cos(yaw / 2))], 10.0)
+        self.state.set_kart_location(kart_id, where.tolist(), [0.0, float(np.sin(yaw / 2)), 0.0, float(np.cos(yaw / 2))], 0.0)
 
     def move_anywhere(self, rng, distance: float = None, side: float = None, turn: float = 0.0):
         """This kart at a point of the lap (random unless given), with the rivals around it."""
@@ -189,27 +234,11 @@ class STKAgent:
                 self._place(kart.id, distance + rng.choice([-1, 1]) * rng.uniform(4, 30), rng.uniform(-0.8, 0.8))
         self.state.update()
         self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length, self._me())
+        self.carried, self.last_location, self.last_on_track = 0, None, None
         for _ in range(5):
             self._advance()
 
-    def _move_to_item(self):
-        """This kart 5-10 m before an item, two rivals just past it, the others behind."""
-        places = self.item_places[-1] if np.random.random() < 0.25 else self.item_places[0]
-        pick, side = places[np.random.randint(len(places))]
-        mine = pick - np.random.uniform(5, 10)
-        me = self.state.players[0].kart.id
-        self._place(me, mine, float(np.clip(side + np.random.normal(0, 0.1), -0.95, 0.95)))
-        gaps = [pick + np.random.uniform(3, 9), pick + np.random.uniform(13, 24), mine - np.random.uniform(7, 11)]
-        rivals = np.random.permutation([k.id for k in self.state.karts if k.id != me])
-        for i, rival in enumerate(rivals):
-            gap = gaps[i] if i < 3 else mine - 8.0 * i
-            self._place(int(rival), gap, np.random.uniform(-0.8, 0.8))
-        self.state.update()
-        self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length, self._me())
-
     def _start_new_race(self):
-        from src.utils import STK
-
         self.stop_race()
         self.config = STK.get_race_config(**self.race_args)
         self.ai_controlled = (
@@ -224,11 +253,11 @@ class STKAgent:
             np.asarray(self.track.path_nodes), np.asarray(self.track.path_width)
         )
         self._path_ends = np.asarray(self.track.path_distance, np.float64).reshape(-1, 2)
-        if self.item_starts > 0:
+        self.places = {}
+        if any(share > 0 for kind, share in self.starts.items() if kind != "grid"):
             self.race.step(self.action)
             self.state.update()
-            found = self.find_items()
-            self.item_places = [found[kind] for kind in ("box", "banana") if found[kind]]
+            self.places = find_places(self)
 
     def step(self, action=None):
         self._advance(action)
@@ -245,6 +274,7 @@ class STKAgent:
         distance = float(self.distances[[k.id for k in self.state.karts].index(kart.id)])
         position = 1 + int((self.distances > distance).sum())
         finish_time = float(kart.finish_time)
+        rival = rival_ahead(location, front, [k.location for k in self.state.karts if k.id != kart.id])
         return {
             "id": self.id,
             "track": self.config.track,
@@ -253,10 +283,21 @@ class STKAgent:
             "jumping": bool(kart.jumping),
             "reverse": bool(self.config.reverse),
             "practice": self.practice,
+            "start": self.start,
             "hits": self.new_hits,
-            "items": {k: int(getattr(self.hits, k)) for k in ("pickups", "uses", "hits")},
+            "items": {**{k: int(getattr(self.hits, k)) for k in ("pickups", "uses", "hits")}, **self.events.counts},
+            "happened": self.happened,
+            "drifts": self.buttons.drifts,
+            "rescues": self.buttons.rescues,
+            "rescuing": self.buttons.rescuing or self.carried > 0,
+            "drift_time": self.buttons.drift_steps * self.config.step_size,
             "powerup": int(kart.powerup.type),
+            "powerup_count": int(kart.powerup.num),
             "attachment": int(kart.attachment.type),
+            "attachment_time": float(kart.attachment.time_left),
+            "shield_time": float(kart.shield_time),
+            "rival_near": rival[0],
+            "rival_side": rival[1],
             "speed": float(np.linalg.norm(velocity)),
             "forward_speed": forward_speed,
             "side_speed": side_speed,
@@ -292,7 +333,8 @@ class STKEnv(gym.Env):
     """Gym wrapper around `STKAgent`. Observation: uint8 grayscale frame (H, W).
 
     Actions (MultiDiscrete):
-        drive (brake, coast, accelerate), steer (left, straight, right), fire, drift, nitro (off, on)
+        drive (brake, coast, accelerate), steer (left, straight, right), fire, drift, nitro, rescue (off, on);
+        `Buttons` says what drift and rescue do
     """
 
     def __init__(self, agent: STKAgent):
@@ -327,7 +369,9 @@ class STKReward(gym.Wrapper):
 
     The reward says "get round fast and beat the others": metres driven minus a time cost,
     places won or lost, a finish bonus by place, and a bonus when an item we fired really hits a
-    rival. Buttons (drift, nitro, fire) earn nothing by themselves. Track geometry is used here for scoring only; the policy never sees it.
+    rival or our bomb ends up on one. Buttons (drift, nitro, fire) earn nothing by themselves; taking boxes and
+    nitro earns a little at first (`pickup_bonus` fades it out). Track geometry is used here for scoring only;
+    the policy never sees it.
 
     Counters are in sim steps (SkipFrame wraps this, so 2 sim steps = 1 decision).
     Sets `info["terminal"]` (finish or early end) and `info["truncated"]` (step cap), and
@@ -340,16 +384,21 @@ class STKReward(gym.Wrapper):
     FINISH = 10.0
     PODIUM = {1: 10.0, 2: 6.0, 3: 3.0}  # on top of FINISH
     HIT = 2.0  # an item we fired blew up a rival (or gave it a parachute / anvil)
+    PASS_BOMB = 2.0  # our bomb went over to a rival
+    BANANA = -0.5  # also gum
+    BOX = 0.3  # times `pickup_bonus`, like NITRO
+    NITRO = 0.2
     OFF_TRACK = -0.03
     BACKWARDS = -0.05
     EARLY_END = -5.0
 
-    PRACTICE_STEPS = 260  # ~12 s: length of an episode that starts at an item
+    PRACTICE_STEPS = 260  # ~12 s: length of a practice drive
     GRID_METRES = 10.0  # places count from here on
     BACKWARD_THRESHOLD = 50  # sim steps (~2.3 s) of moving back since the furthest point
     OUT_OF_TRACK_THRESHOLD = 150  # consecutive sim steps (~6.8 s): karts often get back within it, rarely later
     STUCK_STEPS = 200  # = 100 decisions without 1 m of new progress
     STUCK_MIN_GAIN = 1.0
+    STUCK_RESCUES = 2  # each of the first rescues without new progress gives STUCK_STEPS more
 
     @classmethod
     def settings(cls) -> dict:
@@ -359,6 +408,7 @@ class STKReward(gym.Wrapper):
     def __init__(self, env: STKEnv, max_steps: int = 4000):
         super().__init__(env)
         self.max_steps = max_steps
+        self.pickup_bonus = 1.0
         self._reset_counters()
 
     def _reset_counters(self):
@@ -373,7 +423,11 @@ class STKReward(gym.Wrapper):
         self.parts = {}
         self.speed_sum = 0.0
         self.off_track_steps = 0
-        self.action_counts = np.zeros(6)
+        self.action_counts = np.zeros(7)
+        self.pickups = self.rescues_before = 0
+
+    def set_pickup_bonus(self, share: float):
+        self.pickup_bonus = float(share)
 
     def reset(self, **kwargs):
         self._reset_counters()
@@ -402,13 +456,26 @@ class STKReward(gym.Wrapper):
         if info["hits"]:
             parts["hit"] = self.HIT  # once per step, even if a parachute slows several
 
-        if -info["track_length"] / 2 < delta < 0:
+        if "bombs_passed" in info["happened"]:
+            parts["pass_bomb"] = self.PASS_BOMB
+        if "bananas" in info["happened"]:
+            parts["banana"] = self.BANANA
+        if self.pickup_bonus > 0:
+            if info["items"]["pickups"] > self.pickups:
+                parts["box"] = self.BOX * self.pickup_bonus
+            if "nitro" in info["happened"]:
+                parts["nitro"] = self.NITRO * self.pickup_bonus
+        self.pickups = info["items"]["pickups"]
+
+        if info["rescuing"]:  # costs time and ground; the way there is not the kart's doing
+            self.backward = self.out_of_track_count = 0
+        elif -info["track_length"] / 2 < delta < 0:
             parts["backwards"] = self.BACKWARDS
             self.backward += 1
             if self.backward >= self.BACKWARD_THRESHOLD:
                 info["early_end_reason"] = "Going backwards"
 
-        if info["on_track"]:
+        if info["on_track"] or info["rescuing"]:
             self.out_of_track_count = 0  # only a continuous stretch off the track ends an episode
         else:
             parts["off_track"] = self.OFF_TRACK
@@ -419,9 +486,11 @@ class STKReward(gym.Wrapper):
         if here > self.best_distance + self.STUCK_MIN_GAIN:
             self.best_distance = here
             self.since_progress = 0
+            self.rescues_before = info["rescues"]
         else:
             self.since_progress += 1
-            if self.since_progress >= self.STUCK_STEPS:
+            rescues = min(info["rescues"] - self.rescues_before, self.STUCK_RESCUES)
+            if self.since_progress >= self.STUCK_STEPS * (1 + rescues):
                 info["early_end_reason"] = "Stuck"
 
         if info["done"]:
@@ -436,10 +505,12 @@ class STKReward(gym.Wrapper):
         return float(sum(parts.values()))
 
     def _summary(self) -> dict:
-        names = ("accelerate", "brake", "turn", "fire", "drift", "nitro")
+        names = ("accelerate", "brake", "turn", "fire", "drift", "nitro", "rescue")
         return {
-            "start": "item" if self.prev["practice"] else "grid",
+            "start": self.prev["start"],
             "items": self.prev["items"],
+            "drifts": self.prev["drifts"],
+            "rescues": self.prev["rescues"],
             "reward_parts": dict(self.parts),
             "mean_speed": self.speed_sum / self.steps,
             "off_track_share": self.off_track_steps / self.steps,
@@ -453,7 +524,7 @@ class STKReward(gym.Wrapper):
         self.off_track_steps += not info["on_track"]
         if action is not None:
             c = action_to_controls(action)
-            self.action_counts += [c["acceleration"], c["brake"], c["steer"] != 0, c["fire"], c["drift"], c["nitro"]]
+            self.action_counts += [c["acceleration"], c["brake"], c["steer"] != 0, c["fire"], c["drift"], c["nitro"], c["rescue"]]
         info["early_end_reason"] = None
         crossed_line = info["practice"] and info["done"]  # half a lap is not a finish
         if crossed_line:

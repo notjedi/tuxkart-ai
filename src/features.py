@@ -4,12 +4,12 @@ Runs inside the game worker processes, so it must stay numpy-only (no torch).
 """
 import numpy as np
 
-# action heads: drive (brake, coast, accelerate), steer (left, straight, right), fire, drift, nitro
-ACTION_SPACE = (3, 3, 2, 2, 2)
+# action heads: drive (brake, coast, accelerate), steer (left, straight, right), fire, drift, nitro, rescue
+ACTION_SPACE = (3, 3, 2, 2, 2, 2)
 BRAKE, COAST, ACCELERATE = 0, 1, 2
-NEUTRAL_ACTION = (COAST, 1, 0, 0, 0)
+NEUTRAL_ACTION = (COAST, 1, 0, 0, 0, 0)
 
-STATE_DIM = 26
+STATE_DIM = 35
 POWERUP_COUNT = 11  # pystk.Powerup.Type values 0..10
 ATTACHMENT_VALUES = (9, 0, 1, 2, 3, 6)  # pystk.Attachment.Type values; 9 = NOTHING
 
@@ -21,7 +21,7 @@ _GRAY_WEIGHTS = np.array([0.299, 0.587, 0.114], np.float32)
 
 def action_to_controls(action) -> dict:
     """Turn one action (an index per head) into game controls."""
-    drive, steer, fire, drift, nitro = (int(a) for a in action)
+    drive, steer, fire, drift, nitro, rescue = (int(a) for a in action)
     return {
         "acceleration": float(drive == ACCELERATE),
         "brake": drive == BRAKE,  # also reverses once the kart has stopped
@@ -29,6 +29,7 @@ def action_to_controls(action) -> dict:
         "fire": bool(fire),
         "drift": bool(drift),
         "nitro": bool(nitro),
+        "rescue": bool(rescue),
     }
 
 
@@ -69,12 +70,22 @@ class PathDistance:
         t = np.clip((location - start) @ (end - start) / max((end - start) @ (end - start), 1e-9), 0.0, 1.0)
         return self.ends[s, 0] + t * (self.ends[s, 1] - self.ends[s, 0])
 
-    def update(self, locations) -> np.ndarray:
+    def update(self, locations, held: int = None, landed: int = None) -> np.ndarray:
+        """`held`: kart whose distance stands still (the rescue bird carries it); `landed`: kart that was put
+        down somewhere else, so this once its whole way back is believed. A way
+        forwards is not: a rescue gains no ground, and the reading may be wrong."""
         along = np.array([self._along(p) for p in locations])
         first = self.distance is None
         near = (0.0 if self.me is None else along[self.me]) if first else self.distance
         step = (along - near + self.length / 2) % self.length - self.length / 2  # the short way round
-        self.distance = near + (step if first else np.clip(step, -self.MAX_STEP, self.MAX_STEP))
+        if not first:
+            whole = step.copy()
+            step = np.clip(step, -self.MAX_STEP, self.MAX_STEP)
+            if landed is not None:
+                step[landed] = min(whole[landed], self.MAX_STEP)
+            if held is not None:
+                step[held] = 0.0
+        self.distance = near + step
         return self.distance.copy()
 
 
@@ -152,7 +163,9 @@ def encode_state(info: dict, prev_action, num_karts: int, prev_forward_speed: fl
     """Encode what a player knows besides the picture into a (STATE_DIM,) float32 vector.
 
     [0] place, [1:12] powerup, [12:18] attachment, [18] forward speed, [19] sideways speed,
-    [20] change in forward speed since the last decision, [21:26] previous action.
+    [20] change in forward speed since the last decision, [21:27] previous action, [27] how many of the powerup
+    are left, [28] seconds left on the attachment (the bomb's timer), [29] on the shield, [30] in the air,
+    [31] how long this drift has lasted, [32] being rescued, [33:35] nearest rival ahead: near, side.
     Track position, heading and lap progress are left out on purpose.
     """
     state = np.zeros(STATE_DIM, np.float32)
@@ -170,7 +183,14 @@ def encode_state(info: dict, prev_action, num_karts: int, prev_forward_speed: fl
     state[18] = forward / SPEED_SCALE
     state[19] = info["side_speed"] / SPEED_SCALE
     state[20] = np.clip(change / SPEED_CHANGE_SCALE, -SPEED_CHANGE_CLIP, SPEED_CHANGE_CLIP)
-    state[21:26] = np.asarray(prev_action, np.float32) - np.array([1, 1, 0, 0, 0], np.float32)
+    state[21:27] = np.asarray(prev_action, np.float32) - np.array([1, 1, 0, 0, 0, 0], np.float32)
+    state[27] = min(info["powerup_count"] / 3, 2.0)
+    state[28] = min(info["attachment_time"] / 10, 3.0)
+    state[29] = min(info["shield_time"] / 10, 3.0)
+    state[30] = info["jumping"]
+    state[31] = min(info["drift_time"] / 3, 1.5)  # the boost grows at 1 s and at 3 s
+    state[32] = info["rescuing"]
+    state[33:35] = info["rival_near"], info["rival_side"]
     return state
 
 

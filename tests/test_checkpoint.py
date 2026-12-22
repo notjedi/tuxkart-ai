@@ -46,7 +46,7 @@ def test_encoders_from_before_depth_read_grey_only(tmp_path):
 
 
 def test_old_versions_are_refused_with_the_tag_to_use(tmp_path):
-    with pytest.raises(ValueError, match="v1.0.0"):
+    with pytest.raises(ValueError, match="each version is a tag"):
         check_layout({"config": {"zdim": 64, "num_frames": 5}})
     torch.save({"model": {}, "zdim": 64}, tmp_path / "vae.pth")
     with pytest.raises(ValueError, match="v1.1.0"):

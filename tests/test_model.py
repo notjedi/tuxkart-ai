@@ -22,8 +22,8 @@ def test_all_frames_reach_the_policy():  # bug 2
 def test_act_shapes_and_bounds(device):  # Review Focus 4
     model = ActorCritic(OBS_DIM).to(device)
     a, logp, v = model.act(torch.randn(16, OBS_DIM, device=device), model.initial_state(16))[:3]
-    assert a.shape == (16, 5) and a.dtype == torch.long and logp.shape == v.shape == (16,)
-    assert (a.cpu() < torch.tensor([3, 3, 2, 2, 2])).all()
+    assert a.shape == (16, 6) and a.dtype == torch.long and logp.shape == v.shape == (16,)
+    assert (a.cpu() < torch.tensor([3, 3, 2, 2, 2, 2])).all()
 
 
 def test_deterministic_act_is_mode():

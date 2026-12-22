@@ -86,15 +86,19 @@ class RunLog:
         if not episodes:
             return
         append_rows(self.dir / "episodes.jsonl", [{"step": step, **e} for e in episodes])
-        everything, episodes = episodes, [e for e in episodes if e.get("start") != "item"]
-        practice = [e for e in everything if e.get("start") == "item"]
-        if practice:
-            self.writer.add_scalar("practice/return", _mean(practice, "return"), step)
+        everything, episodes = episodes, [e for e in episodes if e.get("start", "grid") == "grid"]
+        for kind in {e.get("start", "grid") for e in everything} - {"grid"}:
+            practice = [e for e in everything if e.get("start") == kind]
+            self.writer.add_scalar(f"practice_{kind}/return", _mean(practice, "return"), step)
             for name in practice[0]["items"]:
-                self.writer.add_scalar(f"practice/{name}", np.mean([e["items"][name] for e in practice]), step)
+                self.writer.add_scalar(f"practice_{kind}/{name}", np.mean([e["items"][name] for e in practice]), step)
+            for name in ("drifts", "rescues"):
+                self.writer.add_scalar(f"practice_{kind}/{name}", np.mean([e.get(name, 0) for e in practice]), step)
         if not episodes:
             return
         self._scalars("charts", episodes, step)  # full races only
+        for name in ("drifts", "rescues"):
+            self.writer.add_scalar(f"actions/{name}", np.mean([e.get(name, 0) for e in episodes]), step)
         for group, prefix in (("reward_parts", "reward"), ("action_share", "actions"), ("items", "items")):
             names = {n for e in episodes for n in e.get(group, {})}
             for name in names:

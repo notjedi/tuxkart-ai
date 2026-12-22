@@ -57,7 +57,7 @@ def test_a_pinned_env_drives_its_track_both_ways():
             env.reset()
             done = False
             while not done:
-                _, _, done, info = env.step(np.array([2, 1, 0, 0, 0]))
+                _, _, done, info = env.step(np.array([2, 1, 0, 0, 0, 0]))
             seen.append(info["reverse"])
             assert info["heading_cos"] > 0.5
     finally:

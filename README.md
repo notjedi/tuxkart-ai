@@ -98,17 +98,27 @@ picture (blanking the frames changed nothing), so V1.1 removed them.
 
 | Part | Size | What |
 |---|---|---|
-| road encoder | 2 x 79 | the last 2 frames, encoded |
+| encoder | 2 x 91 | the last 2 frames, encoded: road, and nearest box, nitro, banana, rival |
 | place | 1 | race position scaled to [0, 1] |
 | powerup, attachment | 11 + 6 | one-hot |
 | forward, sideways speed | 2 | m/s / 30, relative to where the kart points |
 | speed change | 1 | since the last decision |
-| previous action | 5 | drive and steer as -1 / 0 / 1, the rest 0 / 1 |
+| previous action | 6 | drive and steer as -1 / 0 / 1, the rest 0 / 1 |
+| on the screen | 4 | how many of the powerup are left, seconds left on the attachment (the bomb's timer), on the shield, in the air or not |
+| drift, rescue | 2 | how long this drift has lasted, being rescued or not |
+| nearest rival ahead | 2 | how near (within 40 m) and on which side; rivals behind are not reported |
+
+V1.2 and V1.3 had 2 x 79 encoder values, 5 previous actions and none of the last three rows.
 
 ### Outputs
 
-Five independent categorical heads: drive (brake / coast / accelerate), steer (left / straight /
-right), fire (2), drift (2), nitro (2). Each decision is held for 2 sim steps (0.09 s).
+Six independent categorical heads: drive (brake / coast / accelerate), steer (left / straight /
+right), fire (2), drift (2), nitro (2), rescue (2). Each decision is held for 2 sim steps (0.09 s).
+Two buttons do something over time (`src/buttons.py`):
+
+- **Drift**: chosen once in a turn above 10 m/s, it is held for at least 1.08 s, then for as long as it stays
+  chosen. The game's speed boost needs 1 s; pressing 11 decisions in a row by chance never happened before.
+- **Rescue**: one press calls the bird, then the button does nothing for 3 s. It costs time and ground.
 
 ### Reward
 
@@ -121,6 +131,9 @@ Per sim step (`STKReward` in `src/env.py`). Track geometry is used for scoring o
 | place won / lost | +1 / -1 |
 | finish the lap | +10, plus 10 / 6 / 3 for 1st / 2nd / 3rd |
 | an item we fired really hits a rival | +2 |
+| our bomb goes over to a rival | +2, if we had it for 1 s |
+| banana or gum | -0.5 |
+| item box, nitro | +0.3, +0.2, fading to 0 by the middle of training |
 | off the track | -0.03 |
 | going backwards | -0.05 |
 | early end | -5 |
@@ -130,11 +143,22 @@ back for 50 steps without reaching new ground, or gains no new metre for 200 ste
 measured from the kart's position: the game's own distance freezes or jumps on some tracks. A hard cap of 4000 sim steps truncates
 the episode instead.
 
-### Item practice
+### Practice starts
 
-In a normal lap the kart holds an item only a few percent of the time. With `--item_starts 0.4`, 40%
-of training episodes start 5-10 m before a random item box or banana, with rivals just ahead and
-behind, and are cut off after about 12 s (no finish bonus). Evaluation always races full laps.
+Drifts, items and rescues are rare in a normal lap, so most training episodes are short practice drives
+(`src/starts.py`), cut off after about 12 s with no finish bonus. The shares are fixed:
+
+| Start | Share | What |
+|---|---|---|
+| bend | 30% | 20-45 m before a sharp bend, to learn drifting |
+| item | 25% | 5-18 m before a box, nitro or banana, rivals around |
+| lost | 20% | beside the road or turned away, to learn getting back and the rescue button |
+| grid | 15% | a normal full race |
+| bomb | 10% | holding a bomb, a rival just ahead to pass it to |
+
+A track without bananas has no bomb starts; the others take their share. Evaluation always races full laps.
+After a rescue in practice the kart is put down where it left the road: the game would bring it back to the
+last place it remembers, which can be hundreds of metres away after a practice start.
 
 A hit counts only when it is ours: a rival is thrown up by an explosion within 3 s of our bowling
 ball or cake, ahead of us and close, with no rival firing one too; or a rival gets a parachute or
@@ -222,10 +246,10 @@ library that defines that symbol.
 python train_road.py --collect                        # label frames on the training tracks
 python train_road.py --val_tracks hacienda zengarden snowmountain scotland --out models/road-items-val.pth
 python train_road.py --out models/road-items.pth --calibration models/road-items-val.pth
-python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.6 --reverse random --stick_episodes 10 --total_steps 8000000
-python eval.py --model_path runs/v1.3/ppo-best.pth --laps 5 --held_out_laps 10 --video
-python compare.py runs/v1.3 runs/other                # side by side, per track
-python demo.py --model_path runs/v1.3/ppo-best.pth --track lighthouse
+python train.py --run_name v1.5 --quality ld --pin_tracks --num_envs 18 --reverse random --stick_episodes 10 --total_steps 8000000
+python eval.py --model_path runs/v1.5/ppo-best.pth --laps 5 --held_out_laps 10 --video
+python compare.py runs/v1.5 runs/other                # side by side, per track
+python demo.py --model_path runs/v1.5/ppo-best.pth --track lighthouse
 python play.py --track lighthouse                     # drive a kart yourself
 tensorboard --logdir runs
 pytest -m "not slow"                                  # add the slow tests with plain `pytest`
@@ -240,7 +264,7 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 |---|---|
 | `train_road.py`, `src/road.py`, `src/items.py` | encoder: frame collection, labels, network, training |
 | `train.py`, `src/ppo.py`, `src/model.py`, `src/rollout.py`, `src/frame_stack.py` | policy training |
-| `src/env.py`, `src/features.py`, `src/geometry.py`, `src/utils.py` | the game: env, reward, inputs, tracks |
+| `src/env.py`, `src/features.py`, `src/buttons.py`, `src/starts.py`, `src/geometry.py`, `src/utils.py` | the game: env, reward, inputs, drift and rescue, practice starts, tracks |
 | `src/checkpoint.py`, `src/device.py`, `src/runlog.py` | loading models, picking a device, run logs |
 | `eval.py`, `compare.py`, `src/evaluate.py` | score a model, compare runs |
 | `demo.py`, `play.py`, `bench.py` | watch the model, drive yourself, measure speed |

@@ -37,13 +37,13 @@ def check_encoder_match(ckpt: dict, encoder_path: Path):
 
 
 def check_layout(ckpt: dict):
-    """Refuse checkpoints trained with other inputs or outputs (V1 had 31 state values, 6 heads)."""
+    """Refuse checkpoints trained with other inputs or outputs (up to V1.4: 26 state values, 5 heads)."""
     config = ckpt.get("config", {})
     found = (config.get("state_dim"), tuple(config.get("action_space", ())))
     if found != (STATE_DIM, ACTION_SPACE):
         raise ValueError(
             f"this policy was trained with state/action layout {found}, the code uses "
-            f"{(STATE_DIM, ACTION_SPACE)}; check out the commit it was trained with (V1: tag v1.0.0)"
+            f"{(STATE_DIM, ACTION_SPACE)}; check out the commit it was trained with (each version is a tag)"
         )
 
 

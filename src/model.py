@@ -64,6 +64,9 @@ class ActorCritic(nn.Module):
         if self.action_shape == ACTION_SHAPE:  # start out mostly driving forward, not reversing
             with torch.no_grad():
                 self.policy_head.bias[ACCELERATE] = 1.0
+                # a drift lasts at least 1 s and a rescue costs seconds: start with 5% and 0.25% per decision
+                drift, rescue = sum(ACTION_SHAPE[:3]), sum(ACTION_SHAPE[:5])
+                self.policy_head.bias[drift + 1], self.policy_head.bias[rescue + 1] = -3.0, -6.0
 
     def initial_state(self, n: int) -> torch.Tensor:
         return torch.zeros(n, self.state_size, device=self.value_head.weight.device)

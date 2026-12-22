@@ -27,7 +27,7 @@ POWERUPS = ["none", "bubblegum", "cake", "bowling", "zipper", "plunger", "switch
             "rubberball", "parachute", "anvil"]
 ATTACHMENTS = ["none", "parachute", "anvil", "bomb", "swatter", "bubblegum"]
 HEADS = [("drive", ["brake", "coast", "go"]), ("steer", ["left", "straight", "right"]),
-         ("fire", ["off", "on"]), ("drift", ["off", "on"]), ("nitro", ["off", "on"])]
+         ("fire", ["off", "on"]), ("drift", ["off", "on"]), ("nitro", ["off", "on"]), ("rescue", ["off", "on"])]
 TOP, BOTTOM, PAD = 236, 168, 12
 
 
@@ -123,12 +123,17 @@ class Window:
         y += 2 * 34 + 4
         pu = int(np.argmax(st[1:12])) if st[1:12].max() > 0 else 0
         at = int(np.argmax(st[12:18])) if st[12:18].max() > 0 else 0
-        self.text_at(f"powerup  {POWERUPS[pu]}", x, y, 12)
-        self.text_at(f"attachment  {ATTACHMENTS[at]}", x + col_w, y, 12)
-        prev = np.rint(st[21:26] + np.array([1, 1, 0, 0, 0])).astype(int)
+        self.text_at(f"powerup  {POWERUPS[pu]}" + (f" x{st[27] * 3:.0f}" if pu else ""), x, y, 12)
+        self.text_at(f"attachment  {ATTACHMENTS[at]}" + (f" {st[28] * 10:.0f} s" if at else ""), x + col_w, y, 12)
+        prev = np.rint(st[21:27] + np.array([1, 1, 0, 0, 0, 0])).astype(int)
         parts = [f"{name} {labels[v]}" for (name, labels), v in zip(HEADS, prev)]
-        self.text_at("previous action", x, y + 22, 12, self.dim)
-        self.text_at("  ".join(parts), x, y + 38, 12, self.dim)
+        rival = f"{40 * (1 - st[33]):.0f} m, {'left' if st[34] < -0.1 else 'right' if st[34] > 0.1 else 'ahead'}" if st[33] > 0 else "-"
+        self.text_at(f"rival  {rival}", x, y + 18, 12)
+        self.text_at(f"drift  {st[31] * 3:.1f} s", x + col_w, y + 18, 12)
+        flags = [name for name, on in (("shield", st[29] > 0), ("in the air", st[30] > 0), ("being rescued", st[32] > 0)) if on]
+        self.text_at("  ".join(flags), x + col_w * 3 // 2, y + 18, 12)
+        self.text_at("previous action", x, y + 40, 12, self.dim)
+        self.text_at("  ".join(parts), x, y + 56, 12, self.dim)
 
     def draw_outputs(self, d):
         y0 = TOP + self.race_h + PAD

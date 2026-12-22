@@ -12,7 +12,7 @@ from src.utils import STK, make_env
 
 pytestmark = pytest.mark.slow
 ARGS = dict(track="lighthouse", kart="tux", reverse=False)
-GO = np.array([2, 1, 0, 0, 0])
+GO = np.array([2, 1, 0, 0, 0, 0])
 
 
 @pytest.fixture(autouse=True)
@@ -162,10 +162,10 @@ def test_speeds_match_how_the_kart_really_moves():
     assert info["forward_speed"] == pytest.approx(moved, rel=0.15)
     assert obs["state"][18] == pytest.approx(info["forward_speed"] / 30) and obs["state"][20] > 0
     for _ in range(6):
-        *_, info = env.step(np.array([1, 1, 0, 0, 0]))
+        *_, info = env.step(np.array([1, 1, 0, 0, 0, 0]))
     coasting = info["forward_speed"]
     for _ in range(6):
-        obs, *_, info = env.step(np.array([0, 1, 0, 0, 0]))
+        obs, *_, info = env.step(np.array([0, 1, 0, 0, 0, 0]))
     assert info["forward_speed"] < coasting - 3 and obs["state"][20] < 0
     env.close()
 
@@ -174,7 +174,7 @@ def test_reversing_from_the_grid_gains_nothing():
     env = make_env(0, "ld", dict(ARGS, track="xr591"))()
     env.reset()
     for _ in range(80):
-        *_, done, info = env.step(np.array([0, 1, 0, 0, 0]))
+        *_, done, info = env.step(np.array([0, 1, 0, 0, 0, 0]))
         assert info["progress"] < 0.05 and info["overall_distance"] < 10
         if done:
             break
