@@ -193,3 +193,62 @@ def test_restart_forgets_the_previous_lap():
     np.testing.assert_allclose(env.unwrapped_agent.distances, first, atol=1.0)
     assert env.unwrapped_agent.get_info()["position"] == 5  # last on the grid
     env.close()
+
+
+def test_a_practice_rescue_waits_until_the_bird_lets_go():
+    """The game undoes moving a kart that the bird still holds, so the kart would stay far away for longer."""
+    np.random.seed(0)
+    env = make_env(0, "ld", {**ARGS, "track": "fortmagma"}, starts={"lost": 1.0})()
+    placed, pulled, seen = [], [], []
+    try:
+        env.reset()
+        agent = env.unwrapped_agent
+        place, advance = agent._place, agent._advance
+        agent._place = lambda kart, *a, **k: (place(kart, *a, **k), placed.append(kart))
+
+        def watch(action=None):
+            before, moved = np.array(agent.state.players[0].kart.location), bool(placed)
+            placed.clear()
+            advance(action)
+            if moved:
+                pulled.append(np.linalg.norm(np.array(agent.state.players[0].kart.location) - before))
+
+        agent._advance = watch
+        for _ in range(12):  # the game takes only some of these karts far away
+            env.reset()
+            placed.clear()
+            pulled.clear()
+            for t in range(20):
+                env.step(np.array([1, 1, 0, 0, 0, int(t == 2)]))
+            seen += pulled
+        assert len(seen) >= 2 and max(seen) < 3
+    finally:
+        env.close()
+
+
+def test_a_broken_game_ends_the_episode_without_bad_numbers():
+    env = make_env(0, "ld", ARGS)()
+    try:
+        env.reset()
+        for _ in range(5):
+            env.step(GO)
+        agent = env.unwrapped_agent
+        nan = float("nan")
+        agent.state.set_kart_location(agent.state.karts[1].id, [nan] * 3, [0.0, 0.0, 0.0, 1.0], 0.0)
+        obs, reward, done, info = env.step(GO)
+        assert done and info["truncated"] and not info["terminal"] and info["broken"]
+        assert np.isfinite(obs["state"]).all() and reward == 0 and info["summary"]
+        old = agent.config
+        obs = env.reset()
+        assert agent.config is not old and np.isfinite(obs["state"]).all()  # a new race, not the broken one restarted
+        assert not env.step(GO)[2]
+    finally:
+        env.close()
+
+
+def test_a_kart_without_a_position_is_not_sound():
+    from types import SimpleNamespace as NS
+
+    kart = lambda x: NS(location=[x, 0, 0], front=[0, 0, 1], velocity=[0, 0, 0])
+    sound = lambda *karts: STKAgent._sound(NS(state=NS(karts=karts)))
+    assert sound(kart(1.0), kart(2.0)) and not sound(kart(1.0), kart(float("nan")))

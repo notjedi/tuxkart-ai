@@ -63,7 +63,7 @@ class STKAgent:
     """
 
     BIRD_JUMP = 20.0  # metres in one sim step: only the rescue bird does that
-    BIRD_LANDS = 10  # sim steps from that jump until the kart is down
+    BIRD_LANDS = 17  # sim steps from that jump until the kart is free: the bird holds it for 16
 
     def __init__(self, graphics: pystk.GraphicsConfig, race_args: dict, env_id: int = 0,
                  stick_episodes: int = 1, starts: dict = None):
@@ -95,6 +95,8 @@ class STKAgent:
         self.last_location = None
         self.hits = HitDetector()
         self.new_hits = 0
+        self.broken = False  # the game lost a kart: its position is not a number any more
+        self.last_info = None
         self.image = np.zeros(self.frame_shape, np.uint8)
 
     def stop_race(self):
@@ -119,9 +121,16 @@ class STKAgent:
                 self._set_action(action)
             self.race.step(self.action)
         self.state.update()
+        self.broken = not self._sound()
+        if self.broken:
+            return  # keep the last good picture and facts; the episode ends here
         self._track_distances()
         view = self.race.render_data[0]
         self.image = picture(np.asarray(view.image), np.asarray(view.depth), self.detail)
+
+    def _sound(self) -> bool:
+        """Whether every kart still is somewhere. The game's physics can, very rarely, turn one into NaN."""
+        return all(np.isfinite([*k.location, *k.front, *k.velocity]).all() for k in self.state.karts)
 
     @property
     def practice(self) -> bool:
@@ -130,6 +139,7 @@ class STKAgent:
     def _follow_bird(self, me: int) -> dict:
         """Which kart distance to hold or to believe while a rescue moves this kart.
 
+        Only once the bird lets go: a kart moved while it is held is pulled back.
         The game brings a kart back to the last place it remembers. After a practice start, which moves karts by
         hand, that is hundreds of metres away, so there the kart is put down where it left the road instead.
         """
@@ -166,7 +176,16 @@ class STKAgent:
         return [k.id for k in self.state.karts].index(self.state.players[0].kart.id)
 
     def reset(self) -> np.ndarray:
-        if self.race is not None and (self.fixed_race or self._restarts_left > 0):
+        for _ in range(5):
+            self._begin()
+            if not self.broken:
+                self.last_info = self.get_info()
+                return self.image
+        raise RuntimeError(f"{self.config.track}: the game loses karts at every start")
+
+    def _begin(self):
+        """Start an episode: restart the race or build a new one, move the karts, let them settle."""
+        if self.race is not None and not self.broken and (self.fixed_race or self._restarts_left > 0):
             self.race.restart()  # ~3 ms vs ~600 ms for a rebuild
             self._restarts_left -= 1
         else:
@@ -188,7 +207,8 @@ class STKAgent:
         for _ in range(warmup):
             self.hits, self.events = HitDetector(), ItemEvents()  # nothing before the first decision counts
             self._advance()
-        return self.image
+            if self.broken:
+                return
 
     def find_items(self) -> dict:
         """Boxes, nitro and bananas on the road, each as a list of (metres along the track, side -1 to 1)."""
@@ -261,8 +281,11 @@ class STKAgent:
 
     def step(self, action=None):
         self._advance(action)
-        info = self.get_info()
-        return self.image, 0.0, info["done"], info
+        if self.broken:
+            print(f"game {self.id} ({self.config.track}, {self.start} start) lost a kart, starting a new race", flush=True)
+            return self.image, 0.0, False, {**self.last_info, "broken": True}
+        self.last_info = info = self.get_info()
+        return self.image, 0.0, info["done"], dict(info)
 
     def get_info(self) -> dict:
         kart = self.state.players[0].kart
@@ -278,6 +301,7 @@ class STKAgent:
         return {
             "id": self.id,
             "track": self.config.track,
+            "broken": False,
             "done": finish_time > 0,
             "finish_time": finish_time,
             "jumping": bool(kart.jumping),
@@ -529,12 +553,13 @@ class STKReward(gym.Wrapper):
         crossed_line = info["practice"] and info["done"]  # half a lap is not a finish
         if crossed_line:
             info["done"], info["finish_time"] = False, 0.0
-        reward = self._get_reward(info)
+        reward = 0.0 if info.get("broken") else self._get_reward(info)
         info["terminal"] = bool(info["done"] or info["early_end_reason"] is not None)
         limit = min(self.max_steps, self.PRACTICE_STEPS) if info["practice"] else self.max_steps
-        info["truncated"] = bool(not info["terminal"] and (self.steps >= limit or crossed_line))
+        info["truncated"] = bool(not info["terminal"] and (self.steps >= limit or crossed_line or info.get("broken")))
         over = info["terminal"] or info["truncated"]
         if over:
+            self.prev = self.prev or info
             info["summary"] = self._summary()
         return state, reward, over, info
 
