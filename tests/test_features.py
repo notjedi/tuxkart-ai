@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from src.features import (
-    ACTION_SPACE, ATTACHMENT_VALUES, STATE_DIM, action_to_controls, encode_state, lap_progress,
+    ACTION_SPACE, ATTACHMENT_VALUES, STATE_DIM, DistanceTracker, action_to_controls, encode_state, lap_progress,
     local_velocity, progress_term, to_gray,
 )
 
@@ -93,3 +93,31 @@ def test_lap_progress_is_one_at_finish_and_zero_before_start():  # final review 
     assert lap_progress(440.0, 0.0, 1, 880.0) == 0.5
     assert lap_progress(880.0, 53.4, 1, 880.0) == 1.0  # crossed the line: distance_down_track wraps to ~0
     assert lap_progress(660.0, 0.0, 3, 880.0) == 0.25  # multi-lap races
+
+
+LINE, AHEAD = np.zeros(3), np.array([0.0, 0.0, 1.0])  # start line at the origin, race along +z
+
+
+def at(*zs):
+    return np.array([[0.0, 0.0, z] for z in zs])
+
+
+def test_grid_positions_come_from_where_the_karts_stand():
+    """Before the line the game reports the previous lap's distance (here -880 + 94)."""
+    d = DistanceTracker(880.0, LINE, AHEAD)
+    np.testing.assert_allclose(d.update([-786.0, -793.5], at(-12.0, -4.0)), [-12.0, -4.0])
+    np.testing.assert_allclose(d.update([-786.0, 3.0], at(-6.0, 3.0)), [-6.0, 3.0])
+    np.testing.assert_allclose(d.update([2.0, 9.0], at(2.0, 9.0)), [2.0, 9.0])
+
+
+def test_reversing_over_the_start_line_is_not_a_lap():  # it used to give 99% progress and 1st place
+    d = DistanceTracker(880.0, LINE, AHEAD)
+    d.update([2.0, 4.0], at(2.0, 4.0))
+    np.testing.assert_allclose(d.update([878.0, 5.0], at(-2.0, 5.0)), [-2.0, 5.0])
+
+
+def test_distance_keeps_counting_over_later_laps():
+    d = DistanceTracker(100.0, LINE, AHEAD)
+    for raw in range(1, 250, 2):
+        out = d.update([float(raw)], at(raw % 100))
+    assert out[0] == pytest.approx(249.0)

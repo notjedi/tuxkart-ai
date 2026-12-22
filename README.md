@@ -59,7 +59,7 @@ Per sim step (`STKReward` in `src/env.py`). Track geometry is used for scoring o
 
 | Term | Value |
 |---|---|
-| forward progress | +0.05 per metre (about 50 a lap) |
+| forward progress | +0.05 per metre of new ground (about 50 a lap) |
 | time | -0.01 every step |
 | place won / lost | +1 / -1 |
 | finish the lap | +10, plus 10 / 6 / 3 for 1st / 2nd / 3rd |

@@ -41,7 +41,7 @@ def test_info_is_from_the_returned_frame():  # bug 4
     fresh = pystk.WorldState()
     fresh.update()
     assert info["overall_distance"] > 0
-    assert info["overall_distance"] == pytest.approx(max(0, fresh.players[0].kart.overall_distance))
+    assert info["overall_distance"] == pytest.approx(fresh.players[0].kart.overall_distance)
     agent.close()
 
 
@@ -167,4 +167,29 @@ def test_speeds_match_how_the_kart_really_moves():
     for _ in range(6):
         obs, *_, info = env.step(np.array([0, 1, 0, 0, 0]))
     assert info["forward_speed"] < coasting - 3 and obs["state"][20] < 0
+    env.close()
+
+
+def test_reversing_from_the_grid_gains_nothing():
+    env = make_env(0, "ld", dict(ARGS, track="xr591"))()
+    env.reset()
+    for _ in range(80):
+        *_, done, info = env.step(np.array([0, 1, 0, 0, 0]))
+        assert info["progress"] < 0.05 and info["overall_distance"] < 10
+        if done:
+            break
+    assert info["position"] == 5
+    env.close()
+
+
+def test_restart_forgets_the_previous_lap():
+    """The game keeps the old distance until the kart crosses the line; we must not."""
+    env = make_env(0, "ld", ARGS)()
+    env.reset()
+    first = env.unwrapped_agent.distances.copy()
+    for _ in range(100):
+        env.step(GO)
+    env.reset()
+    np.testing.assert_allclose(env.unwrapped_agent.distances, first, atol=1.0)
+    assert env.unwrapped_agent.get_info()["position"] == 5  # last on the grid
     env.close()

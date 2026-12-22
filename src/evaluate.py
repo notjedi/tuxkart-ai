@@ -86,6 +86,7 @@ class ColourAgent(STKAgent):
                 self._set_action(action)
             self.race.step(self.action)
         self.state.update()
+        self._track_distances()
         rgb = np.asarray(self.race.render_data[0].image)
         s, h, w = self.scale, STK.HEIGHT, STK.WIDTH
         small = rgb.reshape(h, s, w, s, 3).mean(axis=(1, 3))

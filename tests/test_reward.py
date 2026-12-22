@@ -53,6 +53,12 @@ def test_faster_lap_scores_higher_over_the_same_distance():
     assert sum(fast[1:]) > sum(slow[2:])
 
 
+def test_the_same_ground_is_paid_only_once():
+    back_and_forth = [{}, {"metres": -3.0}, {"metres": 3.0}, {"metres": -3.0}, {"metres": 3.0}]
+    _, info = play(back_and_forth + [{"done": True, "finish_time": 9.0}])
+    assert info["summary"]["reward_parts"]["progress"] == pytest.approx(STKReward.PROGRESS * 1.0)
+
+
 def test_standing_still_loses_points():
     assert play([{}, {"metres": 0.0}])[0][1] < 0
 
@@ -68,6 +74,17 @@ def test_place_changes_cancel_out():
     base = sum(play([{}] * 3)[0])
     assert play([{}, {"position": 2}])[0][1] - play([{}, {}])[0][1] == pytest.approx(STKReward.PLACE)
     assert sum(play([{}, {"position": 2}, {}])[0]) == pytest.approx(base)  # pass and be passed
+
+
+def test_places_count_only_once_the_race_is_under_way():  # everyone is tied on the grid
+    env = ScriptedEnv([{"position": 1, "metres": 0.0}, {"position": 5}, {"position": 5, "metres": 20.0}, {"position": 4}])
+    env.reset = lambda: setattr(env, "distance", 0.0) or np.zeros(1, np.uint8)
+    wrapped = STKReward(env)
+    wrapped.reset()
+    env.distance = 0.0
+    for _ in range(4):
+        wrapped.step(GO)
+    assert wrapped.parts["place"] == pytest.approx(STKReward.PLACE)
 
 
 def test_finishing_first_beats_finishing_last():

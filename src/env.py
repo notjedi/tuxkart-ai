@@ -13,7 +13,7 @@ import pystk
 from gym.spaces import Box, Dict, MultiDiscrete
 
 from src.features import (
-    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, action_to_controls, encode_state, lap_progress,
+    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, DistanceTracker, action_to_controls, encode_state, lap_progress,
     local_velocity, progress_term, to_gray,
 )
 from src.geometry import TrackGeometry
@@ -65,6 +65,9 @@ class STKAgent:
         self.num_karts = 0
         self.track_length = 0.0
         self.geometry = None
+        self.tracker = None
+        self.distances = None
+        self.start_line = None
         self.image = np.zeros(self.frame_shape, np.uint8)
 
     def _stop_race(self):
@@ -86,7 +89,12 @@ class STKAgent:
                 self._set_action(action)
             self.race.step(self.action)
         self.state.update()
+        self._track_distances()
         self.image = to_gray(np.asarray(self.race.render_data[0].image))
+
+    def _track_distances(self):
+        karts = self.state.karts
+        self.distances = self.tracker.update([k.overall_distance for k in karts], [k.location for k in karts])
 
     def reset(self) -> np.ndarray:
         if self.race is not None and (self.fixed_race or self._restarts_left > 0):
@@ -96,6 +104,7 @@ class STKAgent:
             self._start_new_race()
             self._restarts_left = self.stick_episodes - 1
         self._set_action((ACCELERATE, 1, 0, 0, 0))
+        self.tracker = DistanceTracker(self.track_length, *self.start_line)
         for _ in range(WARMUP_STEPS):
             self._advance()
         return self.image
@@ -113,6 +122,8 @@ class STKAgent:
         self.race.start()
         self.track.update()
         self.track_length = float(self.track.length)
+        first = np.asarray(self.track.path_nodes)[0]
+        self.start_line = (first[0], first[1] - first[0])
         self.geometry = TrackGeometry(
             np.asarray(self.track.path_nodes), np.asarray(self.track.path_width)
         )
@@ -129,8 +140,8 @@ class STKAgent:
         velocity = np.asarray(kart.velocity, np.float64)
         forward_speed, side_speed = local_velocity(velocity, location, front)
         pose = self.geometry.query(location, front)
-        overall = [k.overall_distance for k in self.state.karts]
-        position = 1 + sum(d > kart.overall_distance for d in overall)
+        distance = float(self.distances[[k.id for k in self.state.karts].index(kart.id)])
+        position = 1 + int((self.distances > distance).sum())
         finish_time = float(kart.finish_time)
         return {
             "id": self.id,
@@ -145,11 +156,11 @@ class STKAgent:
             "side_speed": side_speed,
             "position": int(position),
             "num_karts": self.num_karts,
-            "overall_distance": max(0.0, float(kart.overall_distance)),
+            "overall_distance": distance,
             "distance_down_track": float(kart.distance_down_track),
             "track_length": self.track_length,
             "progress": lap_progress(
-                kart.overall_distance, finish_time, self.config.laps, self.track_length
+                distance, finish_time, self.config.laps, self.track_length
             ),
             "offset": pose.offset,
             "half_width": pose.half_width,
@@ -225,6 +236,7 @@ class STKReward(gym.Wrapper):
     BACKWARDS = -0.05
     EARLY_END = -5.0
 
+    GRID_METRES = 10.0  # places count from here on
     BACKWARD_THRESHOLD = 50
     OUT_OF_TRACK_THRESHOLD = 50  # consecutive sim steps (= 25 decisions, ~2.25 s of game time)
     STUCK_STEPS = 200  # = 100 decisions without 1 m of new progress
@@ -244,6 +256,8 @@ class STKReward(gym.Wrapper):
         self.steps = 0
         self.backward = 0
         self.prev = None
+        self.furthest = None
+        self.place = None
         self.out_of_track_count = 0
         self.best_distance = 0.0
         self.since_progress = 0
@@ -260,8 +274,16 @@ class STKReward(gym.Wrapper):
         prev = self.prev or info
         parts = {"time": self.TIME}
         delta = info["overall_distance"] - prev["overall_distance"]
-        parts["progress"] = self.PROGRESS * progress_term(delta, info["track_length"])
-        parts["place"] = self.PLACE * (prev["position"] - info["position"])
+        if self.furthest is None:
+            self.furthest = info["overall_distance"]
+        gain = info["overall_distance"] - self.furthest  # new ground only: no pay for going back and forth
+        parts["progress"] = self.PROGRESS * progress_term(gain, info["track_length"])
+        self.furthest = max(self.furthest, info["overall_distance"])
+        if self.place is None and info["overall_distance"] >= self.GRID_METRES:
+            self.place = info["position"]  # on the grid everyone is tied
+        if self.place is not None:
+            parts["place"] = self.PLACE * (self.place - info["position"])
+            self.place = info["position"]
 
         if -info["track_length"] / 2 < delta < 0:
             parts["backwards"] = self.BACKWARDS

@@ -43,6 +43,39 @@ def local_velocity(velocity: np.ndarray, location: np.ndarray, front: np.ndarray
     return float(velocity[0] * hx + velocity[2] * hz), float(velocity[0] * hz - velocity[2] * hx)
 
 
+class DistanceTracker:
+    """Metres each kart has really driven past the start line (negative while behind it).
+
+    The game's `overall_distance` cannot be used as it is:
+    - behind the line it is stale: about -length plus wherever the kart was before a restart;
+    - reversing over the line reads as almost a full lap done.
+
+    :param line: a point on the start line
+    :param ahead: the driving direction there
+    """
+
+    def __init__(self, track_length: float, line: np.ndarray, ahead: np.ndarray):
+        self.length = track_length
+        self.line = np.asarray(line, np.float64)
+        self.ahead = np.asarray(ahead, np.float64) / np.linalg.norm(ahead)
+        self.raw = None
+        self.distance = None
+        self.crossed = None
+
+    def update(self, overall_distances, locations) -> np.ndarray:
+        raw = np.asarray(overall_distances, np.float64)
+        if self.raw is None:
+            self.raw, self.distance, self.crossed = raw, np.zeros(len(raw)), np.zeros(len(raw), bool)
+        step = raw - self.raw
+        along = self.distance + step - self.length * np.rint(step / self.length)
+        first = (raw + self.length / 2) % self.length - self.length / 2  # just crossed: close to 0
+        grid = np.minimum((np.asarray(locations, np.float64) - self.line) @ self.ahead, 0.0)
+        now = self.crossed | (raw >= 0)
+        self.distance = np.where(self.crossed, along, np.where(now, first, grid))
+        self.crossed, self.raw = now, raw
+        return self.distance.copy()
+
+
 def encode_state(info: dict, prev_action, num_karts: int, prev_forward_speed: float = None) -> np.ndarray:
     """Encode what a player knows besides the picture into a (STATE_DIM,) float32 vector.
 
