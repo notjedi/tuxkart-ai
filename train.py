@@ -54,6 +54,8 @@ def parse_args(argv=None):
                    help="give env i the track list[i %% n] for good, so resets are fast restarts")
     p.add_argument("--stick_episodes", type=int, default=1,
                    help="with several tracks, race each drawn track this many episodes before drawing again")
+    p.add_argument("--item_starts", type=float, default=0.0,
+                   help="share of episodes that start just before an item box, with rivals around")
     p.add_argument("--num_steps", type=int, default=defaults.num_steps)
     p.add_argument("--total_steps", type=int, default=10_000_000, help="agent decisions, all envs")
     p.add_argument("--lr", type=float, default=defaults.lr)
@@ -213,7 +215,7 @@ def main(args):
     venv = SubprocVecEnv(
         [
             make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps,
-                     args.stick_episodes)
+                     args.stick_episodes, args.item_starts)
             for i in range(args.num_envs)
         ],
         start_method="spawn",
@@ -234,7 +236,8 @@ def main(args):
             update += 1
             log.episodes(episodes, global_step)
             log.update(stats, {"sps": batch / total_time, "collect_sps": batch / collect_time}, global_step)
-            mean_return = np.mean([e["return"] for e in episodes]) if episodes else float("nan")
+            races = [e["return"] for e in episodes if e.get("start") != "item"]
+            mean_return = np.mean(races) if races else float("nan")
             print(
                 f"update {update:5d}  step {global_step:9d}  sps {batch / total_time:6.0f}  episodes {len(episodes):3d}  "
                 f"return {mean_return:8.2f}  kl {stats['approx_kl']:.4f}  ev {stats['explained_variance']:.2f}",

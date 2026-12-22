@@ -5,7 +5,8 @@ import pytest
 from src.env import SkipFrame, STKReward
 
 GO = np.array([2, 1, 0, 0, 0])
-IDLE = dict(position=3, on_track=True, done=False, finish_time=0.0)
+IDLE = dict(position=3, on_track=True, done=False, finish_time=0.0, practice=False, hits=0,
+            items=dict(pickups=0, uses=0, hits=0))
 
 
 class ScriptedEnv(gym.Env):
@@ -136,3 +137,16 @@ def test_skip_frame_adds_up_rewards():
     env.reset()
     env.step(GO)
     assert env.step(GO)[1] == pytest.approx(2 * (STKReward.PROGRESS + STKReward.TIME))
+
+
+def test_a_real_hit_pays_and_pressing_fire_does_not():
+    gain = play([{}, {"hits": 1}])[0][1] - play([{}, {}])[0][1]
+    assert gain == pytest.approx(STKReward.HIT)
+
+
+def test_practice_is_cut_off_without_a_finish_bonus():
+    _, info = play([{"practice": True}] * 5 + [{"practice": True, "done": True, "finish_time": 9.0}])
+    assert info["truncated"] and not info["terminal"] and "finish" not in info["summary"]["reward_parts"]
+    assert info["finish_time"] == 0.0 and info["summary"]["start"] == "item"
+    _, info = play([{"practice": True}] * 600)
+    assert info["truncated"] and info["summary"]["reward_parts"]["time"] == pytest.approx(STKReward.TIME * STKReward.PRACTICE_STEPS)

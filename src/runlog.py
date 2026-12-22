@@ -86,8 +86,16 @@ class RunLog:
         if not episodes:
             return
         append_rows(self.dir / "episodes.jsonl", [{"step": step, **e} for e in episodes])
-        self._scalars("charts", episodes, step)
-        for group, prefix in (("reward_parts", "reward"), ("action_share", "actions")):
+        everything, episodes = episodes, [e for e in episodes if e.get("start") != "item"]
+        practice = [e for e in everything if e.get("start") == "item"]
+        if practice:
+            self.writer.add_scalar("practice/return", _mean(practice, "return"), step)
+            for name in practice[0]["items"]:
+                self.writer.add_scalar(f"practice/{name}", np.mean([e["items"][name] for e in practice]), step)
+        if not episodes:
+            return
+        self._scalars("charts", episodes, step)  # full races only
+        for group, prefix in (("reward_parts", "reward"), ("action_share", "actions"), ("items", "items")):
             names = {n for e in episodes for n in e.get(group, {})}
             for name in names:
                 self.writer.add_scalar(f"{prefix}/{name}", np.mean([e.get(group, {}).get(name, 0.0) for e in episodes]), step)

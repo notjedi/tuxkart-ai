@@ -8,7 +8,7 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 
 *`demo.py`: model inputs on top, the race in the middle, model outputs below.*
 
-## Architecture (V1.2)
+## Architecture (V1.2 and V1.3)
 
 ```
 game frame 144x96 grey ──► road encoder (frozen) ──► 79 ─► last 2 frames (158) ─┐
@@ -63,6 +63,7 @@ Per sim step (`STKReward` in `src/env.py`). Track geometry is used for scoring o
 | time | -0.01 every step |
 | place won / lost | +1 / -1 |
 | finish the lap | +10, plus 10 / 6 / 3 for 1st / 2nd / 3rd |
+| an item we fired really hits a rival | +2 |
 | off the track | -0.03 |
 | going backwards | -0.05 |
 | early end | -5 |
@@ -70,6 +71,16 @@ Per sim step (`STKReward` in `src/env.py`). Track geometry is used for scoring o
 An episode ends early when the kart is off the track for more than 50 steps in a row (about 2.25 s), goes
 backwards 50 times, or gains no new metre for 200 steps. A hard cap of 4000 sim steps truncates
 the episode instead.
+
+### Item practice
+
+In a normal lap the kart holds an item only a few percent of the time. With `--item_starts 0.4`, 40%
+of training episodes start 5-10 m before a random item box or banana, with rivals just ahead and
+behind, and are cut off after about 25 s (no finish bonus). Evaluation always races full laps.
+
+A hit counts only when it is ours: a rival is thrown up by an explosion within 3 s of our bowling
+ball or cake, ahead of us and close, with no rival firing one too; or a rival gets a parachute or
+anvil right after we fire one. Other items leave no clear trace, so they earn nothing directly.
 
 ### Held-out tracks
 
@@ -99,10 +110,10 @@ raylib (demo only).
 ```bash
 python train_road.py --collect                        # label frames on the training tracks
 python train_road.py --epochs 12 --out models/road.pth
-python train.py --run_name v1.2 --pin_tracks --num_envs 18 --total_steps 8000000
-python eval.py --model_path runs/v1.2/ppo-best.pth --laps 5 --held_out_laps 10 --video
-python compare.py runs/v1.2 runs/other                # side by side, per track
-python demo.py --model_path runs/v1.2/ppo-best.pth --track lighthouse
+python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.4 --total_steps 8000000
+python eval.py --model_path runs/v1.3/ppo-best.pth --laps 5 --held_out_laps 10 --video
+python compare.py runs/v1.3 runs/other                # side by side, per track
+python demo.py --model_path runs/v1.3/ppo-best.pth --track lighthouse
 tensorboard --logdir runs
 pytest -m "not slow"                                  # add the slow tests with plain `pytest`
 ```
