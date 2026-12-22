@@ -131,7 +131,8 @@ class Window:
         self.text_at(f"attachment  {ATTACHMENTS[at]}", x + col_w, y, 12)
         prev = np.rint(st[21:26] + np.array([1, 1, 0, 0, 0])).astype(int)
         parts = [f"{name} {labels[v]}" for (name, labels), v in zip(HEADS, prev)]
-        self.text_at("previous action  " + "  ".join(parts), x, y + 22, 12, self.dim)
+        self.text_at("previous action", x, y + 22, 12, self.dim)
+        self.text_at("  ".join(parts), x, y + 38, 12, self.dim)
 
     def draw_outputs(self, d):
         y0 = TOP + self.race_h + PAD

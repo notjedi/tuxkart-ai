@@ -8,6 +8,23 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 
 *`demo.py`: model inputs on top, the race in the middle, model outputs below.*
 
+| V1.3, `cocoa_temple` | V1.3, `snowtuxpeak` reversed | V1.3, `candela_city` (never trained on) |
+|---|---|---|
+| ![lap](assets/v1.3_cocoa_temple.webp) | ![lap](assets/v1.3_snowtuxpeak_reversed.webp) | ![lap](assets/v1.3_candela_city_held_out.webp) |
+| finished, 66.7 s, 4th of 5 | finished, 56.3 s, 3rd of 5 | leaves the road at 42% of the lap |
+
+## Versions
+
+| Version | What changed | Outcome |
+|---|---|---|
+| **V1** (`8f4fb5f`) | Frozen VAE (64 latents, 5 frames) + MLP policy. Also fed the track offset, heading and lap progress. | Finishes about half its laps, but drives from the track facts and ignores the picture |
+| **V1.1** (`6379ba2`) | Only what a player knows as input. Simpler reward: no pay for pressing buttons. Two tracks held out for good. A full log per run, `compare.py`. | Finishes no lap: the VAE does not tell it where the road goes |
+| **V1.2** (`264bbe0`) | Road encoder instead of the VAE. Actor and critic get a short memory (GRU). 2 frames instead of 5. | Best on forward laps, from the picture alone |
+| **V1.3** (`a1a5d67`) | Starts from V1.2. Practice starts at items, +2 for hitting a rival, reversed tracks, 6.8 s instead of 2.3 s to get back on the road. | Level with V1.2 |
+| **since V1.3** | Progress measured from the kart's position (`0838450`), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth (`b3b00bd`). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
+
+Next: train a policy on the grey + depth encoder.
+
 ## Architecture (V1.2 and V1.3)
 
 ```
@@ -24,7 +41,7 @@ what a player knows (26) ──────────────────�
   and 64 features. Trained on 122k frames from the 18 training tracks in both directions, then frozen.
   V1.2 and V1.3 read the grey picture (`models/road.pth`). The newer encoder also reads the game's
   depth picture (`models/road-depth.pth`); no policy has been trained on it yet.
-- **Its training frames** come from 5 s drives that start anywhere on a lap: half driven by the game's
+- **The newer encoder's training frames** come from 5 s drives that start anywhere on a lap: half driven by the game's
   AI (the normal view), half by a script that wanders and swerves (bends, edges, bad angles).
 - **Policy** (`src/model.py`): actor and critic each have a short memory (GRU), wiped at every new
   episode. PPO trains it on sequences of 16 decisions.
@@ -93,14 +110,61 @@ anvil right after we fire one. Other items leave no clear trace, so they earn no
 ### Reversed tracks
 
 `--reverse random` drives every training track both ways, which doubles the variety. Use it with
-`--stick_episodes 10`: a change of direction rebuilds the race (~0.6 s). Evaluation always races forward.
+`--stick_episodes 10`: a change of direction rebuilds the race (~0.6 s). Evaluation during training races forward; `eval.py --reverse true` scores
+the other direction.
 
 ### Held-out tracks
 
 `xr591` and `candela_city` are never trained on (`train.py` refuses them) and never pick a
 checkpoint. The road encoder has never seen them either (`train_road.py` refuses them too).
 
-## Results (V1)
+## Results
+
+Laps finished, one lap against 4 AI karts, actions picked without randomness: 5 laps on each of the 18
+training tracks and 10 on each held-out track.
+
+| Version | Decisions | Forward | Reversed | Held-out forward | Held-out reversed |
+|---|---|---|---|---|---|
+| V1 | 8M | 46/90 | - | 6/20 | - |
+| V1.1 | 2M | 0/90 | - | 0/20 | - |
+| V1.2 | 2M | **56/90** | 50/90 | 0/20 | 0/20 |
+| V1.3 | 2M more | 53/90 | 51/90 | 2/20 | 0/20 |
+
+- V1 had the track offset and heading as inputs, which likely explains its lead on the held-out tracks.
+  It trained on 16 of the 18 training tracks (not `scotland` and `volcano_island`).
+- V1 and V1.1 were scored with the older rule that ends a lap after 2.3 s off the road. V1.2 and V1.3
+  were scored with today's rules.
+- Differences of a few laps are noise. Finishing first is still rare: 0 to 3 of the 110 laps in each run.
+
+<details>
+<summary>Forward laps per track</summary>
+
+| Track | V1 | V1.2 | V1.3 |
+|---|---|---|---|
+| abyss | 4/5 | 5/5 | 5/5 |
+| black_forest | 3/5 | 3/5 | 4/5 |
+| cocoa_temple | 3/5 | 5/5 | 5/5 |
+| cornfield_crossing | 4/5 | 5/5 | 5/5 |
+| fortmagma | 0/5 | 0/5 | 0/5 |
+| gran_paradiso_island | 5/5 | 4/5 | 3/5 |
+| hacienda | 3/5 | 4/5 | 5/5 |
+| lighthouse | 5/5 | 5/5 | 5/5 |
+| minigolf | 0/5 | 0/5 | 0/5 |
+| olivermath | 1/5 | 1/5 | 0/5 |
+| ravenbridge_mansion | 4/5 | 4/5 | 2/5 |
+| sandtrack | 3/5 | 0/5 | 3/5 |
+| scotland | 4/5 | 5/5 | 5/5 |
+| snowmountain | 2/5 | 5/5 | 5/5 |
+| snowtuxpeak | 0/5 | 2/5 | 0/5 |
+| stk_enterprise | 0/5 | 0/5 | 0/5 |
+| volcano_island | 3/5 | 4/5 | 1/5 |
+| zengarden | 2/5 | 4/5 | 5/5 |
+| candela_city (held out) | 6/10 | 0/10 | 0/10 |
+| xr591 (held out) | 0/10 | 0/10 | 2/10 |
+
+</details>
+
+### V1 runs
 
 ![training curves](assets/training_curves.png)
 
@@ -127,6 +191,7 @@ python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.6 --r
 python eval.py --model_path runs/v1.3/ppo-best.pth --laps 5 --held_out_laps 10 --video
 python compare.py runs/v1.3 runs/other                # side by side, per track
 python demo.py --model_path runs/v1.3/ppo-best.pth --track lighthouse
+python play.py --track lighthouse                     # drive a kart yourself
 tensorboard --logdir runs
 pytest -m "not slow"                                  # add the slow tests with plain `pytest`
 ```
@@ -144,20 +209,27 @@ V1 checkpoints need the V1 code (`8f4fb5f`).
 - [ ] another regularization step (maybe) would be to take `x` number of actions randomly, like not
       sample from the dist but totally random steps and have the model recover from that - so as to see
       how the model recovers from that state?
-- [ ] V2: fine-tune the road encoder together with the policy
-- [ ] train the policy on the grey + depth encoder
-- [ ] V2: try pystk's instance / semantic frames as inputs
+- [ ] V2: end-to-end CNN policy instead of the frozen VAE
+- [ ] V2: try pystk's other frames (depth, instance / semantic) as inputs
 
 ## Observations:
 
 * Half Precision doesn't work
 * Training on RGB image absolutely does nothing
-* Depth helps the road encoder most: on 4 tracks left out of training it got 90% of sharp turns right,
-  against 84% for grey, 79% for colour and 85% for grey at twice the size
 * A frozen VAE + MLP learns one track fast (laps finished after ~300k decisions) but plateaus across
   many tracks
 * Off-track counting must be consecutive: a running total ends every episode at the first few corner
   cuts
+* Depth helps the road encoder most: on 4 tracks left out of training it got 90% of sharp turns right,
+  against 84% for grey, 79% for colour and 85% for grey at twice the size
+* Given the track offset and heading, the policy ignores the picture. With those gone, the VAE features
+  were not enough to finish a lap in 2M decisions; an encoder trained to read the road was
+* 2M more decisions on items and reversed tracks (V1.3) did not make the kart finish more laps
+* Most crashes are misread roads: at 12 spots where the kart always failed, giving it the true road
+  position got it through 20 times out of 36, its own reading 0 out of 36
+* The game's `overall_distance` freezes or jumps on some reversed tracks, so measure progress from the
+  kart's position
+* Encoder frames collected from the start line only left up to 55% of a lap unseen; start anywhere
 
 ## References
 
