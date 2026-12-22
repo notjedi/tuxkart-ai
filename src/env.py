@@ -228,6 +228,7 @@ class STKAgent:
             "done": finish_time > 0,
             "finish_time": finish_time,
             "jumping": bool(kart.jumping),
+            "reverse": bool(self.config.reverse),
             "practice": self.practice,
             "hits": self.new_hits,
             "items": {k: int(getattr(self.hits, k)) for k in ("pickups", "uses", "hits")},
