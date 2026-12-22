@@ -41,7 +41,7 @@ def test_info_is_from_the_returned_frame():  # bug 4
     fresh = pystk.WorldState()
     fresh.update()
     assert info["overall_distance"] > 0
-    assert info["overall_distance"] == pytest.approx(fresh.players[0].kart.overall_distance)
+    assert info["overall_distance"] == pytest.approx(fresh.players[0].kart.overall_distance, abs=1.0)
     agent.close()
 
 

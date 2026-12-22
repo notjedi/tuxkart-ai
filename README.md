@@ -68,8 +68,9 @@ Per sim step (`STKReward` in `src/env.py`). Track geometry is used for scoring o
 | going backwards | -0.05 |
 | early end | -5 |
 
-An episode ends early when the kart is off the track for more than 150 steps in a row (about 6.8 s), goes
-backwards 50 times, or gains no new metre for 200 steps. A hard cap of 4000 sim steps truncates
+An episode ends early when the kart is off the track for more than 150 steps in a row (about 6.8 s), moves
+back for 50 steps without reaching new ground, or gains no new metre for 200 steps. Progress is
+measured from the kart's position: the game's own distance freezes or jumps on some tracks. A hard cap of 4000 sim steps truncates
 the episode instead.
 
 ### Item practice

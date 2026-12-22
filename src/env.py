@@ -13,7 +13,7 @@ import pystk
 from gym.spaces import Box, Dict, MultiDiscrete
 
 from src.features import (
-    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, DistanceTracker, HitDetector, PathDistance, action_to_controls, encode_state,
+    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, HitDetector, PathDistance, action_to_controls, encode_state,
     lap_progress, local_velocity, progress_term, to_gray,
 )
 from src.geometry import TrackGeometry
@@ -69,7 +69,6 @@ class STKAgent:
         self.geometry = None
         self.tracker = None
         self.distances = None
-        self.start_line = None
         self.item_starts = item_starts
         self.item_places = []
         self.practice = False
@@ -101,7 +100,7 @@ class STKAgent:
 
     def _track_distances(self):
         karts = self.state.karts
-        self.distances = self.tracker.update([k.overall_distance for k in karts], [k.location for k in karts])
+        self.distances = self.tracker.update([k.location for k in karts])
         me = self._me()
         nose = np.asarray(karts[me].front, np.float64) - np.asarray(karts[me].location, np.float64)
         self.new_hits = self.hits.update(
@@ -120,7 +119,7 @@ class STKAgent:
             self._start_new_race()
             self._restarts_left = self.stick_episodes - 1
         self._set_action((ACCELERATE, 1, 0, 0, 0))
-        self.tracker = DistanceTracker(self.track_length, *self.start_line)
+        self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length)
         self.practice = bool(self.item_places) and np.random.random() < self.item_starts
         warmup = WARMUP_STEPS
         if self.practice:
@@ -196,8 +195,6 @@ class STKAgent:
         self.race.start()
         self.track.update()
         self.track_length = float(self.track.length)
-        first = np.asarray(self.track.path_nodes)[0]
-        self.start_line = (first[0], first[1] - first[0])
         self.geometry = TrackGeometry(
             np.asarray(self.track.path_nodes), np.asarray(self.track.path_width)
         )
@@ -242,6 +239,7 @@ class STKAgent:
             "overall_distance": distance,
             "distance_down_track": float(kart.distance_down_track),
             "track_length": self.track_length,
+            "race_length": self.config.laps * self.track_length,
             "progress": lap_progress(
                 distance, finish_time, self.config.laps, self.track_length
             ),
@@ -322,7 +320,7 @@ class STKReward(gym.Wrapper):
 
     PRACTICE_STEPS = 260  # ~12 s: length of an episode that starts at an item
     GRID_METRES = 10.0  # places count from here on
-    BACKWARD_THRESHOLD = 50
+    BACKWARD_THRESHOLD = 50  # sim steps (~2.3 s) of moving back since the furthest point
     OUT_OF_TRACK_THRESHOLD = 150  # consecutive sim steps (~6.8 s): karts often get back within it, rarely later
     STUCK_STEPS = 200  # = 100 decisions without 1 m of new progress
     STUCK_MIN_GAIN = 1.0
@@ -359,11 +357,16 @@ class STKReward(gym.Wrapper):
         prev = self.prev or info
         parts = {"time": self.TIME}
         delta = info["overall_distance"] - prev["overall_distance"]
+        here = info["overall_distance"]
+        if not info["practice"]:  # the game may refuse a lap after a cut: driving on past the line earns nothing
+            here = min(here, info["race_length"])
         if self.furthest is None:
-            self.furthest = info["overall_distance"]
-        gain = info["overall_distance"] - self.furthest  # new ground only: no pay for going back and forth
+            self.furthest = here
+        gain = here - self.furthest  # new ground only: no pay for going back and forth
         parts["progress"] = self.PROGRESS * progress_term(gain, info["track_length"])
-        self.furthest = max(self.furthest, info["overall_distance"])
+        if gain > 0:
+            self.backward = 0  # back on new ground: only driving the wrong way without recovering ends an episode
+        self.furthest = max(self.furthest, here)
         if self.place is None and info["overall_distance"] >= self.GRID_METRES:
             self.place = info["position"]  # on the grid everyone is tied
         if self.place is not None:
@@ -387,8 +390,8 @@ class STKReward(gym.Wrapper):
             if self.out_of_track_count > self.OUT_OF_TRACK_THRESHOLD:
                 info["early_end_reason"] = "Outside track"
 
-        if info["overall_distance"] > self.best_distance + self.STUCK_MIN_GAIN:
-            self.best_distance = info["overall_distance"]
+        if here > self.best_distance + self.STUCK_MIN_GAIN:
+            self.best_distance = here
             self.since_progress = 0
         else:
             self.since_progress += 1

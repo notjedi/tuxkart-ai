@@ -111,3 +111,22 @@ def test_stick_episodes_flag_defaults_to_one():
 
     assert train.parse_args([]).stick_episodes == 1
     assert train.parse_args(["--stick_episodes", "4"]).stick_episodes == 4
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("track, reverse", [("zengarden", True), ("abyss", True), ("snowtuxpeak", False)])
+def test_our_rules_let_the_game_ai_finish(track, reverse):
+    """The game's own distance freezes or jumps on some reversed tracks; good laps used to end as "Stuck"."""
+    from src.utils import make_env
+
+    race_args = {"track": [track], "kart": "tux", "reverse": reverse, "ai_controlled": True}
+    env = make_env(0, "ld", race_args, max_steps=5000)()
+    try:
+        env.reset()
+        done = False
+        while not done:
+            _, _, done, info = env.step(None)
+        assert info["early_end_reason"] is None and info["finish_time"] > 0
+        assert info["overall_distance"] == pytest.approx(info["race_length"], abs=5)
+    finally:
+        env.close()

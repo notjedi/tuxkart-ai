@@ -43,47 +43,21 @@ def local_velocity(velocity: np.ndarray, location: np.ndarray, front: np.ndarray
     return float(velocity[0] * hx + velocity[2] * hz), float(velocity[0] * hz - velocity[2] * hx)
 
 
-class DistanceTracker:
-    """Metres each kart has really driven past the start line (negative while behind it).
-
-    The game's `overall_distance` cannot be used as it is:
-    - behind the line it is stale: about -length plus wherever the kart was before a restart;
-    - reversing over the line reads as almost a full lap done.
-
-    :param line: a point on the start line
-    :param ahead: the driving direction there
-    """
-
-    def __init__(self, track_length: float, line: np.ndarray, ahead: np.ndarray):
-        self.length = track_length
-        self.line = np.asarray(line, np.float64)
-        self.ahead = np.asarray(ahead, np.float64) / np.linalg.norm(ahead)
-        self.raw = None
-        self.distance = None
-        self.crossed = None
-
-    def update(self, overall_distances, locations) -> np.ndarray:
-        raw = np.asarray(overall_distances, np.float64)
-        if self.raw is None:
-            self.raw, self.distance, self.crossed = raw, np.zeros(len(raw)), np.zeros(len(raw), bool)
-        step = raw - self.raw
-        along = self.distance + step - self.length * np.rint(step / self.length)
-        first = (raw + self.length / 2) % self.length - self.length / 2  # just crossed: close to 0
-        grid = np.minimum((np.asarray(locations, np.float64) - self.line) @ self.ahead, 0.0)
-        now = self.crossed | (raw >= 0)
-        self.distance = np.where(self.crossed, along, np.where(now, first, grid))
-        self.crossed, self.raw = now, raw
-        return self.distance.copy()
-
-
 class PathDistance:
-    """Metres along the track from the kart positions alone, for races that start in the middle.
+    """Metres each kart has driven past the start line (negative on the grid), from its position alone.
 
-    After a kart is moved the game's own distances are wrong until it crosses the line, so practice
-    starts use this instead of `DistanceTracker`. Karts begin within half a lap of kart `me`.
+    The game's `overall_distance` is not used. It can stand still for hundreds of metres after a kart
+    misses one of the game's hidden check lines, and jump far ahead for a moment; both ended good
+    laps as "Stuck". It is also stale on the grid and wrong after a kart has been moved.
+
+    :param path_distance: (start, end) of every path segment, metres along the track
+    :param me: index of the kart the others are near, for races that start in the middle;
+        None when they start at the line
     """
 
-    def __init__(self, geometry, path_distance, track_length: float, me: int):
+    MAX_STEP = 3.0  # metres per sim step (67 m/s): more than any kart, so jumps are caught up with, not believed
+
+    def __init__(self, geometry, path_distance, track_length: float, me: int = None):
         self.geometry, self.ends = geometry, np.asarray(path_distance, np.float64).reshape(-1, 2)
         self.length, self.me = track_length, me
         self.distance = None
@@ -95,10 +69,12 @@ class PathDistance:
         t = np.clip((location - start) @ (end - start) / max((end - start) @ (end - start), 1e-9), 0.0, 1.0)
         return self.ends[s, 0] + t * (self.ends[s, 1] - self.ends[s, 0])
 
-    def update(self, overall_distances, locations) -> np.ndarray:
+    def update(self, locations) -> np.ndarray:
         along = np.array([self._along(p) for p in locations])
-        near = along[self.me] if self.distance is None else self.distance
-        self.distance = near + (along - near + self.length / 2) % self.length - self.length / 2
+        first = self.distance is None
+        near = (0.0 if self.me is None else along[self.me]) if first else self.distance
+        step = (along - near + self.length / 2) % self.length - self.length / 2  # the short way round
+        self.distance = near + (step if first else np.clip(step, -self.MAX_STEP, self.MAX_STEP))
         return self.distance.copy()
 
 

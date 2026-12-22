@@ -25,7 +25,8 @@ class ScriptedEnv(gym.Env):
     def step(self, action):
         step = dict(self.script[self.t])
         self.distance += step.pop("metres", 1.0)
-        info = {**IDLE, "speed": 20.0, "overall_distance": self.distance, "track_length": 880.0, **step}
+        info = {**IDLE, "speed": 20.0, "overall_distance": self.distance, "track_length": 880.0,
+                "race_length": 880.0, **step}
         self.t += 1
         return np.zeros(1, np.uint8), 0.0, info["done"], info
 
@@ -58,6 +59,26 @@ def test_the_same_ground_is_paid_only_once():
     back_and_forth = [{}, {"metres": -3.0}, {"metres": 3.0}, {"metres": -3.0}, {"metres": 3.0}]
     _, info = play(back_and_forth + [{"done": True, "finish_time": 9.0}])
     assert info["summary"]["reward_parts"]["progress"] == pytest.approx(STKReward.PROGRESS * 1.0)
+
+
+def test_driving_on_after_a_lap_the_game_did_not_count_earns_nothing():
+    """After a cut the game may not end the race at the line; a second lap must not be paid."""
+    rewards, info = play([{"metres": 868.0}, {}] + [{}] * 300)
+    assert info["early_end_reason"] == "Stuck"
+    assert max(rewards[5:]) <= STKReward.TIME
+
+
+def test_backing_up_is_forgiven_once_the_kart_reaches_new_ground():
+    """Backing off a wall now and then is not driving the wrong way, however long the lap."""
+    recover = [{"metres": -0.1}] * 20 + [{"metres": 1.0}] * 5
+    _, info = play([{}] + recover * 6)
+    assert info["early_end_reason"] is None
+
+
+def test_driving_the_wrong_way_ends_the_episode():
+    wrong_way = ([{"metres": -0.5}] * 5 + [{"metres": 0.2}]) * 20  # small moves forward do not help
+    _, info = play([{}] * 5 + wrong_way)
+    assert info["early_end_reason"] == "Going backwards"
 
 
 def test_standing_still_loses_points():

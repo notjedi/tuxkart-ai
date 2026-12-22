@@ -2,9 +2,10 @@ import numpy as np
 import pytest
 
 from src.features import (
-    ACTION_SPACE, ATTACHMENT_VALUES, STATE_DIM, DistanceTracker, action_to_controls, encode_state, lap_progress,
+    ACTION_SPACE, ATTACHMENT_VALUES, STATE_DIM, PathDistance, action_to_controls, encode_state, lap_progress,
     local_velocity, progress_term, to_gray,
 )
+from src.geometry import TrackGeometry
 
 BASE = dict(position=1, powerup=0, attachment=9, forward_speed=15.0, side_speed=0.0)
 COAST = np.array([1, 1, 0, 0, 0])
@@ -95,29 +96,61 @@ def test_lap_progress_is_one_at_finish_and_zero_before_start():  # final review 
     assert lap_progress(660.0, 0.0, 3, 880.0) == 0.25  # multi-lap races
 
 
-LINE, AHEAD = np.zeros(3), np.array([0.0, 0.0, 1.0])  # start line at the origin, race along +z
+def ring(length=880.0, pieces=88):
+    """A straight 880 m "lap" along +z whose end joins its start (only distances matter here)."""
+    z = np.linspace(0, length, pieces + 1)
+    nodes = np.zeros((pieces, 2, 3))
+    nodes[:, 0, 2], nodes[:, 1, 2] = z[:-1], z[1:]
+    return TrackGeometry(nodes, np.full((pieces, 1), 10.0)), np.stack([z[:-1], z[1:]], axis=1)
 
 
-def at(*zs):
-    return np.array([[0.0, 0.0, z] for z in zs])
+def tracker(length=880.0, **kw):
+    geometry, ends = ring(length)
+    return PathDistance(geometry, ends, length, **kw)
 
 
-def test_grid_positions_come_from_where_the_karts_stand():
-    """Before the line the game reports the previous lap's distance (here -880 + 94)."""
-    d = DistanceTracker(880.0, LINE, AHEAD)
-    np.testing.assert_allclose(d.update([-786.0, -793.5], at(-12.0, -4.0)), [-12.0, -4.0])
-    np.testing.assert_allclose(d.update([-786.0, 3.0], at(-6.0, 3.0)), [-6.0, 3.0])
-    np.testing.assert_allclose(d.update([2.0, 9.0], at(2.0, 9.0)), [2.0, 9.0])
+def at(*zs, length=880.0):
+    return np.array([[0.0, 0.0, z % length] for z in zs])
+
+
+def test_karts_on_the_grid_are_behind_the_line():
+    d = tracker()
+    np.testing.assert_allclose(d.update(at(-12.0, -4.0)), [-12.0, -4.0])
+    np.testing.assert_allclose(d.update(at(-10.0, -1.0)), [-10.0, -1.0])
+    np.testing.assert_allclose(d.update(at(-8.0, 2.0)), [-8.0, 2.0])
 
 
 def test_reversing_over_the_start_line_is_not_a_lap():  # it used to give 99% progress and 1st place
-    d = DistanceTracker(880.0, LINE, AHEAD)
-    d.update([2.0, 4.0], at(2.0, 4.0))
-    np.testing.assert_allclose(d.update([878.0, 5.0], at(-2.0, 5.0)), [-2.0, 5.0])
+    d = tracker()
+    d.update(at(1.0, 4.0))
+    np.testing.assert_allclose(d.update(at(-1.0, 5.0)), [-1.0, 5.0])
 
 
 def test_distance_keeps_counting_over_later_laps():
-    d = DistanceTracker(100.0, LINE, AHEAD)
-    for raw in range(1, 250, 2):
-        out = d.update([float(raw)], at(raw % 100))
+    d = tracker(100.0)
+    for z in range(1, 250, 2):
+        out = d.update(at(z, length=100.0))
     assert out[0] == pytest.approx(249.0)
+
+
+def test_a_wrong_reading_cannot_push_the_distance_far_ahead():
+    """Where two pieces of track are close, the nearest piece can be the wrong one for a moment.
+    One such reading used to set a "furthest point" the kart then needed ages to pass: "Stuck"."""
+    d = tracker()
+    for z in range(0, 101):
+        d.update(at(float(z)))
+    assert d.update(at(300.0))[0] <= 100 + PathDistance.MAX_STEP
+    assert d.update(at(102.0))[0] == pytest.approx(102.0)
+
+
+def test_a_real_shortcut_is_caught_up_with():
+    d = tracker()
+    d.update(at(100.0))
+    for _ in range(40):
+        out = d.update(at(180.0))
+    assert out[0] == pytest.approx(180.0)
+
+
+def test_karts_moved_to_the_middle_are_counted_from_there():
+    d = tracker(me=1)
+    np.testing.assert_allclose(d.update(at(870.0, 860.0, 5.0)), [870.0, 860.0, 885.0])
