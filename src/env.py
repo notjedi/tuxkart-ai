@@ -322,7 +322,7 @@ class STKReward(gym.Wrapper):
     PRACTICE_STEPS = 260  # ~12 s: length of an episode that starts at an item
     GRID_METRES = 10.0  # places count from here on
     BACKWARD_THRESHOLD = 50
-    OUT_OF_TRACK_THRESHOLD = 50  # consecutive sim steps (= 25 decisions, ~2.25 s of game time)
+    OUT_OF_TRACK_THRESHOLD = 150  # consecutive sim steps (~6.8 s): karts often get back within it, rarely later
     STUCK_STEPS = 200  # = 100 decisions without 1 m of new progress
     STUCK_MIN_GAIN = 1.0
 

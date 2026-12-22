@@ -1,4 +1,5 @@
 """Training on a mix of tracks: config sampling, per-track stats, warm starts."""
+import numpy as np
 import pytest
 import torch
 
@@ -28,6 +29,40 @@ def test_only_a_single_track_race_is_fixed():
 
 def test_episode_stats_carry_the_track():
     assert _episode_stats({"track": "zengarden", "progress": 0.5}, 10.0, 20)["track"] == "zengarden"
+
+
+def test_episode_stats_say_which_way_the_track_was_driven():
+    assert _episode_stats({"track": "zengarden", "reverse": True}, 10.0, 20)["reverse"] is True
+    assert _episode_stats({"track": "zengarden"}, 10.0, 20)["reverse"] is False
+
+
+def test_evaluation_always_races_forward():
+    import train
+
+    race_args = {"track": MIX, "kart": "tux", "reverse": None}
+    assert train.eval_race_args(race_args) == {**race_args, "reverse": False}
+    assert race_args["reverse"] is None
+
+
+@pytest.mark.slow
+def test_a_pinned_env_drives_its_track_both_ways():
+    from src.utils import make_env
+
+    np.random.seed(0)
+    env = make_env(0, "ld", {"track": ["lighthouse"], "kart": "tux", "reverse": None}, 40, stick_episodes=2)()
+    try:
+        seen = []
+        for _ in range(12):
+            env.reset()
+            done = False
+            while not done:
+                _, _, done, info = env.step(np.array([2, 1, 0, 0, 0]))
+            seen.append(info["reverse"])
+            assert info["heading_cos"] > 0.5
+    finally:
+        env.close()
+    assert set(seen) == {True, False}
+    assert seen[::2] == seen[1::2]  # direction changes only between groups of 2
 
 
 def test_pinned_envs_each_get_one_fixed_track_in_turn():

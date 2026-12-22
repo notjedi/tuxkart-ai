@@ -111,10 +111,15 @@ def test_brief_off_track_moments_do_not_add_up():
 
 
 def test_long_off_track_stretch_ends_the_episode():
-    rewards, info = play([{}] * 10 + [{"on_track": False}] * 100)
+    rewards, info = play([{}] * 10 + [{"on_track": False}] * 300)
     assert info["early_end_reason"] == "Outside track"
     assert len(rewards) - 1 == 10 + STKReward.OUT_OF_TRACK_THRESHOLD
     assert rewards[-1] < STKReward.EARLY_END * 0.9
+
+
+def test_there_is_time_to_drive_back_onto_the_road():
+    _, info = play([{}] * 10 + [{"on_track": False}] * 140 + [{}] * 10)  # 6.3 s off the road
+    assert info["early_end_reason"] is None
 
 
 def test_stuck_kart_ends_the_episode():

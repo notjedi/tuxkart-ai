@@ -53,7 +53,8 @@ def parse_args(argv=None):
     p.add_argument("--pin_tracks", action="store_true",
                    help="give env i the track list[i %% n] for good, so resets are fast restarts")
     p.add_argument("--stick_episodes", type=int, default=1,
-                   help="with several tracks, race each drawn track this many episodes before drawing again")
+                   help="race each drawn track (and direction, with --reverse random) this many episodes "
+                        "before drawing again; a new draw takes ~0.6 s")
     p.add_argument("--item_starts", type=float, default=0.0,
                    help="share of episodes that start just before an item box, with rivals around")
     p.add_argument("--num_steps", type=int, default=defaults.num_steps)
@@ -91,6 +92,11 @@ def env_race_args(race_args: dict, env_id: int, pin_tracks: bool) -> dict:
         return race_args
     tracks = race_args["track"]
     return {**race_args, "track": [tracks[env_id % len(tracks)]]}
+
+
+def eval_race_args(race_args: dict) -> dict:
+    """Evaluation always races forward, so runs trained with reversed tracks stay comparable."""
+    return {**race_args, "reverse": False}
 
 
 def vae_fingerprint(path: Path) -> str:
@@ -200,11 +206,11 @@ def main(args):
     def run_eval() -> float:
         nonlocal eval_venv
         if eval_venv is None:
-            eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, race_args, args.quality, args.max_steps)
+            eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, eval_race_args(race_args), args.quality, args.max_steps)
         laps = evaluate(eval_venv, encoder, model, args.num_frames, policy_device, args.eval_laps)
         log.evals(laps, global_step)
         if not args.no_video:
-            record_laps(STK.HELD_OUT, race_args, encoder, model, args.num_frames, policy_device,
+            record_laps(STK.HELD_OUT, eval_race_args(race_args), encoder, model, args.num_frames, policy_device,
                         run_dir / "videos", f"step{global_step:09d}", max_steps=args.max_steps)
         for split in ("held_out", "train"):
             rows = [lap for lap in laps if lap["split"] == split]

@@ -68,7 +68,7 @@ Per sim step (`STKReward` in `src/env.py`). Track geometry is used for scoring o
 | going backwards | -0.05 |
 | early end | -5 |
 
-An episode ends early when the kart is off the track for more than 50 steps in a row (about 2.25 s), goes
+An episode ends early when the kart is off the track for more than 150 steps in a row (about 6.8 s), goes
 backwards 50 times, or gains no new metre for 200 steps. A hard cap of 4000 sim steps truncates
 the episode instead.
 
@@ -81,6 +81,11 @@ behind, and are cut off after about 12 s (no finish bonus). Evaluation always ra
 A hit counts only when it is ours: a rival is thrown up by an explosion within 3 s of our bowling
 ball or cake, ahead of us and close, with no rival firing one too; or a rival gets a parachute or
 anvil right after we fire one. Other items leave no clear trace, so they earn nothing directly.
+
+### Reversed tracks
+
+`--reverse random` drives every training track both ways, which doubles the variety. Use it with
+`--stick_episodes 10`: a change of direction rebuilds the race (~0.6 s). Evaluation always races forward.
 
 ### Held-out tracks
 
@@ -110,7 +115,7 @@ raylib (demo only).
 ```bash
 python train_road.py --collect                        # label frames on the training tracks
 python train_road.py --epochs 12 --out models/road.pth
-python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.4 --total_steps 8000000
+python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.6 --reverse random --stick_episodes 10 --total_steps 8000000
 python eval.py --model_path runs/v1.3/ppo-best.pth --laps 5 --held_out_laps 10 --video
 python compare.py runs/v1.3 runs/other                # side by side, per track
 python demo.py --model_path runs/v1.3/ppo-best.pth --track lighthouse
