@@ -1,3 +1,5 @@
+"""The game's tracks, karts and settings, and the env factory."""
+import argparse
 from random import choice
 
 import numpy as np
@@ -111,6 +113,14 @@ class STK:
             else pystk.PlayerConfig.Controller.PLAYER_CONTROL
         )
         return config
+
+
+def parse_reverse(value: str):
+    """Command line value of --reverse: True, False, or None for random."""
+    choices = {"true": True, "false": False, "random": None}
+    if value.lower() not in choices:
+        raise argparse.ArgumentTypeError("use true, false or random")
+    return choices[value.lower()]
 
 
 def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps: int = 4000,

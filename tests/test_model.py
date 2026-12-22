@@ -3,7 +3,7 @@ import torch
 
 from src.features import STATE_DIM
 from src.frame_stack import FrameStack
-from src.model import ActorCritic, RecurrentActorCritic
+from src.model import ActorCritic
 
 OBS_DIM = 5 * 64 + STATE_DIM
 
@@ -14,22 +14,23 @@ def test_all_frames_reach_the_policy():  # bug 2
     obs = torch.randn(1, OBS_DIM)
     changed = obs.clone()
     changed[0, :64] += 1.0  # oldest frame only
-    assert not torch.allclose(model(obs)[1], model(changed)[1])
-    assert not torch.allclose(model(obs)[0].dist[0].logits, model(changed)[0].dist[0].logits)
+    (dist, value, _), (other_dist, other_value, _) = (model(x, model.initial_state(1)) for x in (obs, changed))
+    assert not torch.allclose(value, other_value)
+    assert not torch.allclose(dist.dist[0].logits, other_dist.dist[0].logits)
 
 
 def test_act_shapes_and_bounds(device):  # Review Focus 4
     model = ActorCritic(OBS_DIM).to(device)
-    a, logp, v = model.act(torch.randn(16, OBS_DIM, device=device))[:3]
+    a, logp, v = model.act(torch.randn(16, OBS_DIM, device=device), model.initial_state(16))[:3]
     assert a.shape == (16, 5) and a.dtype == torch.long and logp.shape == v.shape == (16,)
     assert (a.cpu() < torch.tensor([3, 3, 2, 2, 2])).all()
 
 
 def test_deterministic_act_is_mode():
     model = ActorCritic(OBS_DIM)
-    obs = torch.randn(4, OBS_DIM)
-    actions = model.act(obs, deterministic=True)[0]
-    dist, _ = model(obs)
+    obs, state = torch.randn(4, OBS_DIM), model.initial_state(4)
+    actions = model.act(obs, state, deterministic=True)[0]
+    dist = model(obs, state)[0]
     expected = torch.stack([d.probs.argmax(dim=-1) for d in dist.dist], dim=1)
     torch.testing.assert_close(actions, expected)
 
@@ -48,7 +49,7 @@ def test_frame_stack_order_reset_and_peek():
 
 def test_memory_changes_what_the_policy_does():
     torch.manual_seed(0)
-    model = RecurrentActorCritic(10)
+    model = ActorCritic(10)
     obs = torch.randn(3, 10)
     fresh = model.initial_state(3)
     remembered = model.act(torch.randn(3, 10), fresh)[3]
@@ -59,7 +60,7 @@ def test_memory_changes_what_the_policy_does():
 def test_sequences_give_the_same_answer_as_stepping_with_resets():
     """What PPO recomputes in training must equal what the policy did while driving."""
     torch.manual_seed(0)
-    model = RecurrentActorCritic(10)
+    model = ActorCritic(10)
     obs, starts = torch.randn(7, 2, 10), torch.zeros(7, 2, dtype=torch.bool)
     starts[3, 1] = True  # env 1 starts a new episode at step 3
     state = first = model.act(torch.randn(2, 10), model.initial_state(2))[3]

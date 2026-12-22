@@ -11,10 +11,10 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from src.features import ACCELERATE, ACTION_SPACE, STATE_DIM
-from src.model import RecurrentActorCritic
+from src.model import ActorCritic
 from src.road import RoadEncoder
+from src.rollout import ObsEncoder
 from src.utils import make_env
-from src.vae.model import preprocess
 
 RACE_ARGS = {"track": "lighthouse", "kart": "tux", "reverse": False}
 
@@ -48,16 +48,15 @@ def _sync(device: torch.device):
 
 
 def bench_nets(device: torch.device, batch: int, repeats: int = 50):
-    encoder = RoadEncoder().to(device).eval()
+    encoder = ObsEncoder(RoadEncoder(), device)
     obs_dim = 2 * encoder.zdim + STATE_DIM
-    policy = RecurrentActorCritic(obs_dim).to(device)
+    policy = ActorCritic(obs_dim).to(device)
     memory = policy.initial_state(batch)
-    frames = np.random.randint(0, 256, (batch, 96, 144), dtype=np.uint8)
+    frames = np.random.randint(0, 256, (batch, 2, 96, 144), dtype=np.uint8)
     obs = np.random.randn(batch, obs_dim).astype(np.float32)
 
     def encoder_step():
-        with torch.no_grad():
-            return encoder.encode(preprocess(torch.from_numpy(frames).to(device)))[0].cpu().numpy()
+        return encoder.encode(frames)
 
     def policy_step():
         a, lp, v, _ = policy.act(torch.from_numpy(obs).to(device), memory)

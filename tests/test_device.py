@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from src.device import load_checkpoint, resolve_device
+from src.device import resolve_device
 
 
 def test_auto_prefers_cuda(monkeypatch):
@@ -28,9 +28,3 @@ def test_explicit_name_passes_through():
 def test_unknown_name_raises():
     with pytest.raises(ValueError):
         resolve_device("tpu")
-
-
-def test_load_checkpoint_maps_to_device(tmp_path):
-    torch.save({"w": torch.ones(2), "step": 3}, tmp_path / "c.pth")
-    ckpt = load_checkpoint(tmp_path / "c.pth", torch.device("cpu"))
-    assert ckpt["w"].device.type == "cpu" and ckpt["step"] == 3

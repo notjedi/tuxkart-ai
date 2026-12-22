@@ -45,9 +45,10 @@ def test_ppo_clip_bounds():  # bug 1
     torch.manual_seed(0)
     model = ActorCritic(8)
     obs = torch.randn(32, 8)
-    a, logp, v, _ = model.act(obs)
-    batch = dict(obs=obs, actions=a, log_probs=logp - 1.0,  # ratio = e > 1.2
-                 advantages=torch.ones(32), returns=v, states=None, starts=None)
+    state = model.initial_state(32)
+    a, logp, v, _ = model.act(obs, state)
+    batch = dict(obs=obs[None], actions=a[None], log_probs=logp[None] - 1.0,  # ratio = e > 1.2
+                 advantages=torch.ones(1, 32), returns=v[None], states=state, starts=torch.zeros(1, 32, dtype=torch.bool))
     _, stats = ppo_loss(model, batch, PPOConfig(norm_adv=False))
     assert stats["clipfrac"] == pytest.approx(1.0)
     assert stats["policy_loss"] == pytest.approx(-1.2, abs=1e-5)
@@ -64,10 +65,10 @@ def test_minibatches_cover_every_sample_once():
 def test_update_raises_logprob_of_good_actions():
     torch.manual_seed(0)
     model = ActorCritic(8)
-    cfg = PPOConfig(minibatch_size=64, epochs=4, norm_adv=False)
-    buf = RolloutBuffer(16, 4, 8)
+    cfg = PPOConfig(minibatch_size=64, epochs=4, norm_adv=False, chunk=1)
+    buf = RolloutBuffer(16, 4, 8, state_size=model.state_size)
     obs = torch.randn(16, 4, 8)
-    a, lp, v, _ = model.act(obs.reshape(-1, 8))
+    a, lp, v, _ = model.act(obs.reshape(-1, 8), model.initial_state(64))
     buf.obs[:] = obs.numpy()
     buf.actions[:] = a.reshape(16, 4, 5).numpy()
     buf.log_probs[:] = lp.reshape(16, 4).numpy()
@@ -77,7 +78,7 @@ def test_update_raises_logprob_of_good_actions():
     opt = torch.optim.Adam(model.parameters(), 3e-4)
     stats = ppo_update(model, opt, buf, cfg, torch.device("cpu"), np.random.default_rng(0))
     with torch.no_grad():
-        new_lp = model(obs.reshape(-1, 8))[0].log_prob(a)
+        new_lp = model(obs.reshape(-1, 8), model.initial_state(64))[0].log_prob(a)
     assert (new_lp - lp).mean() > 0
     assert set(stats) >= {"policy_loss", "value_loss", "entropy", "approx_kl", "clipfrac"}
 
@@ -97,11 +98,9 @@ def test_chunks_keep_time_order_and_cover_everything_once():
 
 def test_memory_policy_learns_a_task_that_needs_memory():
     """The cue is shown only at the first of 4 steps; the last action must repeat it."""
-    from src.model import RecurrentActorCritic
-
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
-    model = RecurrentActorCritic(2, (2,), hidden=32)
+    model = ActorCritic(2, (2,), hidden=32)
     opt = torch.optim.Adam(model.parameters(), 3e-3)
     cfg = PPOConfig(minibatch_size=128, gamma=0.9, chunk=4)
     for _ in range(60):

@@ -5,7 +5,6 @@ Wrapper stack built by `src.utils.make_env`:
 
 Runs inside game worker processes: numpy only, no torch.
 """
-from typing import Optional
 
 import gym
 import numpy as np
@@ -13,8 +12,19 @@ import pystk
 from gym.spaces import Box, Dict, MultiDiscrete
 
 from src.features import (
-    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, HitDetector, PathDistance, action_to_controls, depth_to_byte,
-    encode_state, lap_progress, local_velocity, progress_term, to_gray,
+    ACCELERATE,
+    ACTION_SPACE,
+    NEUTRAL_ACTION,
+    STATE_DIM,
+    HitDetector,
+    PathDistance,
+    action_to_controls,
+    depth_to_byte,
+    encode_state,
+    lap_progress,
+    local_velocity,
+    progress_term,
+    to_gray,
 )
 from src.geometry import TrackGeometry
 
@@ -76,7 +86,7 @@ class STKAgent:
         self.new_hits = 0
         self.image = np.zeros(self.frame_shape, np.uint8)
 
-    def _stop_race(self):
+    def stop_race(self):
         if self.race is not None:
             self.race.stop()
             del self.race
@@ -198,7 +208,7 @@ class STKAgent:
     def _start_new_race(self):
         from src.utils import STK
 
-        self._stop_race()
+        self.stop_race()
         self.config = STK.get_race_config(**self.race_args)
         self.ai_controlled = (
             self.config.players[0].controller == pystk.PlayerConfig.Controller.AI_CONTROL
@@ -271,7 +281,7 @@ class STKAgent:
         }
 
     def close(self):
-        self._stop_race()
+        self.stop_race()
         pystk.clean()
 
 

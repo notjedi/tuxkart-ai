@@ -16,16 +16,12 @@ import numpy as np
 import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
-from src.device import load_checkpoint, resolve_device
-from src.evaluate import check_layout, make_colour_env
-from src.features import SPEED_CHANGE_SCALE, SPEED_SCALE, STATE_DIM
+from src.checkpoint import load_agent
+from src.device import resolve_device
+from src.evaluate import make_colour_env
+from src.features import SPEED_CHANGE_SCALE, SPEED_SCALE
 from src.frame_stack import FrameStack
-from src.rollout import ObsEncoder
 from src.utils import STK
-from train import check_vae_match, load_encoder, load_policy
-
-ROOT = Path(__file__).absolute().parent
-
 
 POWERUPS = ["none", "bubblegum", "cake", "bowling", "zipper", "plunger", "switch", "swatter",
             "rubberball", "parachute", "anvil"]
@@ -178,7 +174,7 @@ class Window:
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--model_path", type=Path, required=True)
-    p.add_argument("--encoder_path", "--vae_path", dest="vae_path", type=Path, default=None,
+    p.add_argument("--encoder_path", type=Path, default=None,
                    help="default: the encoder the policy was trained with")
     p.add_argument("--track", type=str, choices=STK.TRACKS, default="lighthouse")
     p.add_argument("--num_karts", type=int, default=5)
@@ -189,15 +185,8 @@ def parse_args(argv=None):
 
 
 def main(args):
-    vae_device = resolve_device("auto")
-    ckpt = load_checkpoint(args.model_path, torch.device("cpu"))
-    encoder_path = args.vae_path or Path(ckpt["config"]["vae_path"])
-    check_vae_match(ckpt, encoder_path)
-    encoder = ObsEncoder(load_encoder(encoder_path, vae_device), vae_device)
-    check_layout(ckpt)
+    ckpt, encoder, model = load_agent(args.model_path, args.encoder_path, resolve_device("auto"))
     num_frames = ckpt["config"]["num_frames"]
-    model = load_policy(ckpt, encoder.zdim)
-    model.eval()
 
     race_args = {"track": args.track, "kart": "tux", "reverse": False, "num_karts": args.num_karts}
     venv = SubprocVecEnv([make_colour_env(race_args, args.scale, 4000)], start_method="spawn")

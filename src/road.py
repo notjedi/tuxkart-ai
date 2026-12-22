@@ -4,7 +4,6 @@ Track geometry is used here only to label training frames ("where does the road 
 When racing, the encoder gets the picture and nothing else.
 """
 import zlib
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -135,7 +134,7 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
             game = bool(by_game[count])
             if game or episode % 8 == 0 or not agent.fixed_race:  # else restart in place, which is faster
                 agent.race_args.update(ai_controlled=game, kart=str(rng.choice(STK.KARTS)))
-                agent._stop_race()
+                agent.stop_race()
             agent.fixed_race = not game
             env.reset()
             agent.move_anywhere(rng)
@@ -199,7 +198,7 @@ class RoadEncoder(nn.Module):
     :param inputs: 1 = grey, 2 = grey and depth
     """
 
-    def __init__(self, inputs: int = 1, features: int = 64, channels=(32, 64, 96, 128, 128)):
+    def __init__(self, inputs: int = 2, features: int = 64, channels=(32, 64, 96, 128, 128)):
         super().__init__()
         self.inputs, self.features = inputs, features
         self.zdim = features + NUM_LABELS
@@ -215,10 +214,10 @@ class RoadEncoder(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.head(self.neck(self.conv(x - 0.5)))
 
-    def encode(self, x: torch.Tensor) -> tuple:
-        """Same interface as SmallVAE.encode: (latent, None)."""
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """What the policy gets: road labels and features, (B, zdim)."""
         z = self.neck(self.conv(x - 0.5))
-        return torch.cat([self.head(z), z], dim=1), None
+        return torch.cat([self.head(z), z], dim=1)
 
 
 def road_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:

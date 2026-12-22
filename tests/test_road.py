@@ -4,7 +4,16 @@ import pytest
 import torch
 
 from src.road import (
-    AHEAD, LABELS, NUM_LABELS, RoadDriver, RoadEncoder, RoadPath, augment, collect_track, mirror_labels, road_loss,
+    AHEAD,
+    LABELS,
+    NUM_LABELS,
+    RoadDriver,
+    RoadEncoder,
+    RoadPath,
+    augment,
+    collect_track,
+    mirror_labels,
+    road_loss,
 )
 from src.utils import STK
 
@@ -108,7 +117,7 @@ def test_encoder_plugs_into_the_policy_and_learns(inputs):
     torch.manual_seed(0)
     model = RoadEncoder(inputs)
     x, y = torch.rand(16, inputs, 96, 144), torch.randn(16, NUM_LABELS)
-    z = model.encode(x)[0]
+    z = model.encode(x)
     assert z.shape == (16, model.zdim)
     opt = torch.optim.Adam(model.parameters(), 1e-3)
     losses = []

@@ -1,0 +1,12 @@
+# Python 3.10. gym 0.21 has old-style metadata, so install the build tools first:
+#   pip install "pip<24.1" setuptools==65.5.0 wheel==0.38.4
+#   pip install -r requirements.txt --no-build-isolation
+numpy==1.26.4
+torch>=2.3
+pysupertuxkart==1.1.2
+gym==0.21.0
+stable-baselines3==1.8.0
+tensorboard
+imageio[ffmpeg]
+raylib
+pytest

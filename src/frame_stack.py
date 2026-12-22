@@ -1,4 +1,4 @@
-"""Per-env stack of the last few VAE latents, flattened oldest to newest."""
+"""Per-env stack of the last few encoded frames, flattened oldest to newest."""
 import numpy as np
 
 

@@ -9,6 +9,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 DEVICES = ["cpu"] + (["mps"] if torch.backends.mps.is_available() else [])
 
 
+def save_encoder(path, inputs=2):
+    """A road encoder file with random weights, as train_road.py writes it."""
+    from src.road import RoadEncoder
+
+    model = RoadEncoder(inputs)
+    torch.save({"kind": "road", "inputs": inputs, "model": model.state_dict()}, path)
+    return model
+
+
 @pytest.fixture(params=DEVICES)
 def device(request):
     return torch.device(request.param)

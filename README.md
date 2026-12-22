@@ -17,11 +17,14 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 
 | Version | What changed | Outcome |
 |---|---|---|
-| **V1** (`8f4fb5f`) | Frozen VAE (64 latents, 5 frames) + MLP policy. Also fed the track offset, heading and lap progress. | Finishes about half its laps, but drives from the track facts and ignores the picture |
-| **V1.1** (`6379ba2`) | Only what a player knows as input. Simpler reward: no pay for pressing buttons. Two tracks held out for good. A full log per run, `compare.py`. | Finishes no lap: the VAE does not tell it where the road goes |
-| **V1.2** (`264bbe0`) | Road encoder instead of the VAE. Actor and critic get a short memory (GRU). 2 frames instead of 5. | Best on forward laps, from the picture alone |
-| **V1.3** (`a1a5d67`) | Starts from V1.2. Practice starts at items, +2 for hitting a rival, reversed tracks, 6.8 s instead of 2.3 s to get back on the road. | Level with V1.2 |
-| **since V1.3** | Progress measured from the kart's position (`0838450`), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth (`b3b00bd`). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
+| **V1** ([`v1.0.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.0.0)) | Frozen VAE (64 latents, 5 frames) + MLP policy. Also fed the track offset, heading and lap progress. | Finishes about half its laps, but drives from the track facts and ignores the picture |
+| **V1.1** ([`v1.1.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.1.0)) | Only what a player knows as input. Simpler reward: no pay for pressing buttons. Two tracks held out for good. A full log per run, `compare.py`. | Finishes no lap: the VAE does not tell it where the road goes |
+| **V1.2** ([`v1.2.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.2.0)) | Road encoder instead of the VAE. Actor and critic get a short memory (GRU). 2 frames instead of 5. | Best on forward laps, from the picture alone |
+| **V1.3** ([`v1.3.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.3.0)) | Starts from V1.2. Practice starts at items, +2 for hitting a rival, reversed tracks, 6.8 s instead of 2.3 s to get back on the road. | Level with V1.2 |
+| **since V1.3** | Progress measured from the kart's position ([`0838450`](https://github.com/notjedi/tuxkart-ai/commit/0838450)), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth ([`b3b00bd`](https://github.com/notjedi/tuxkart-ai/commit/b3b00bd)). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
+
+Each version is a git tag: `git checkout v1.2.0` gives the code that trained it. The VAE and the policy
+without memory are gone from the current code; V1 and V1.1 models need their own tag.
 
 Next: train a policy on the grey + depth encoder.
 
@@ -181,8 +184,9 @@ around 0.7 lap progress. stk_enterprise, minigolf and xr591 are still hard.
 
 ## Usage
 
-Python 3.10, torch, pystk 1.1.2, gym 0.21, stable-baselines3 1.8 (vec envs only), tensorboard,
-raylib (demo only).
+Python 3.10. `requirements.txt` lists the packages and how to get gym 0.21 to install. The macOS arm64
+build of pystk may fail to import with a missing `_png_init_filter_functions_neon`: it needs a stub
+library that defines that symbol.
 
 ```bash
 python train_road.py --collect                        # label frames on the training tracks
@@ -198,7 +202,18 @@ pytest -m "not slow"                                  # add the slow tests with 
 
 A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, commit),
 `episodes.jsonl`, `updates.jsonl`, `evals.jsonl`, `final.jsonl`, `videos/`, `tb/` and checkpoints.
-V1 checkpoints need the V1 code (`8f4fb5f`).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `train_road.py`, `src/road.py` | road encoder: frame collection, labels, network, training |
+| `train.py`, `src/ppo.py`, `src/model.py`, `src/rollout.py`, `src/frame_stack.py` | policy training |
+| `src/env.py`, `src/features.py`, `src/geometry.py`, `src/utils.py` | the game: env, reward, inputs, tracks |
+| `src/checkpoint.py`, `src/device.py`, `src/runlog.py` | loading models, picking a device, run logs |
+| `eval.py`, `compare.py`, `src/evaluate.py` | score a model, compare runs |
+| `demo.py`, `play.py`, `bench.py` | watch the model, drive yourself, measure speed |
+| `models/`, `data/`, `runs/` | encoders, their training frames, one folder per run (not in git) |
 
 ## TODO:
 

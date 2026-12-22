@@ -2,13 +2,14 @@
 import numpy as np
 import pytest
 import torch
+from conftest import save_encoder
 
+from src.checkpoint import fingerprint
 from src.env import is_fixed_race
 from src.features import ACTION_SPACE, STATE_DIM
 from src.model import ActorCritic
-from src.rollout import _episode_stats
+from src.rollout import episode_stats
 from src.utils import STK
-from src.vae.model import SmallVAE
 
 MIX = ["lighthouse", "zengarden", "hacienda"]
 
@@ -28,12 +29,12 @@ def test_only_a_single_track_race_is_fixed():
 
 
 def test_episode_stats_carry_the_track():
-    assert _episode_stats({"track": "zengarden", "progress": 0.5}, 10.0, 20)["track"] == "zengarden"
+    assert episode_stats({"track": "zengarden", "progress": 0.5}, 10.0, 20)["track"] == "zengarden"
 
 
 def test_episode_stats_say_which_way_the_track_was_driven():
-    assert _episode_stats({"track": "zengarden", "reverse": True}, 10.0, 20)["reverse"] is True
-    assert _episode_stats({"track": "zengarden"}, 10.0, 20)["reverse"] is False
+    assert episode_stats({"track": "zengarden", "reverse": True}, 10.0, 20)["reverse"] is True
+    assert episode_stats({"track": "zengarden"}, 10.0, 20)["reverse"] is False
 
 
 def test_evaluation_always_races_forward():
@@ -89,21 +90,20 @@ def test_pin_tracks_flag_defaults_off():
     assert train.parse_args(["--track", *MIX, "--pin_tracks"]).pin_tracks is True
 
 
-def test_init_from_copies_policy_weights_and_checks_the_vae(tmp_path):
+def test_init_from_copies_policy_weights_and_checks_the_encoder(tmp_path):
     import train
 
-    torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "vae.pth")
-    torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "other_vae.pth")
+    save_encoder(tmp_path / "road.pth"), save_encoder(tmp_path / "other.pth")
     source = ActorCritic(5 * 64 + STATE_DIM)
     torch.save({"model": source.state_dict(),
-                "config": {"vae_sha256": train.vae_fingerprint(tmp_path / "vae.pth"),
+                "config": {"encoder_sha256": fingerprint(tmp_path / "road.pth"),
                            "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)}}, tmp_path / "ppo.pth")
     target = ActorCritic(5 * 64 + STATE_DIM)
-    train.init_model_from(target, tmp_path / "ppo.pth", tmp_path / "vae.pth", torch.device("cpu"))
+    train.init_model_from(target, tmp_path / "ppo.pth", tmp_path / "road.pth", torch.device("cpu"))
     for a, b in zip(source.parameters(), target.parameters()):
         assert torch.equal(a, b)
-    with pytest.raises(ValueError, match="different VAE"):
-        train.init_model_from(target, tmp_path / "ppo.pth", tmp_path / "other_vae.pth", torch.device("cpu"))
+    with pytest.raises(ValueError, match="different encoder"):
+        train.init_model_from(target, tmp_path / "ppo.pth", tmp_path / "other.pth", torch.device("cpu"))
 
 
 def test_stick_episodes_flag_defaults_to_one():

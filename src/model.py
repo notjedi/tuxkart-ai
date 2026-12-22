@@ -1,5 +1,5 @@
-"""PPO actor-critic over a flat observation: stacked VAE latents + race state."""
-from typing import Sequence, Tuple
+"""PPO actor-critic with memory over a flat observation: encoded frames + race state."""
+from typing import Sequence
 
 import numpy as np
 import torch
@@ -37,63 +37,7 @@ class MultiCategorical:
         return torch.stack([d.probs.argmax(dim=-1) for d in self.dist], dim=-1)
 
 
-def _mlp(in_dim: int, hidden: int) -> nn.Sequential:
-    return nn.Sequential(nn.Linear(in_dim, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh())
-
-
 class ActorCritic(nn.Module):
-    """Separate actor and critic MLPs on the same flat observation.
-
-    The observation is `[latent_{t-4}, ..., latent_t, state_t]`, so every stacked frame
-    reaches both heads.
-    """
-
-    def __init__(self, obs_dim: int, action_shape: Sequence[int] = ACTION_SHAPE, hidden: int = 256):
-        super().__init__()
-        self.action_shape = tuple(action_shape)
-        self.actor = _mlp(obs_dim, hidden)
-        self.policy_head = nn.Linear(hidden, int(np.sum(action_shape)))
-        self.critic = _mlp(obs_dim, hidden)
-        self.value_head = nn.Linear(hidden, 1)
-        self._init_weights()
-
-    def _init_weights(self):
-        for m in self.modules():
-            if isinstance(m, nn.Linear):
-                nn.init.orthogonal_(m.weight, gain=np.sqrt(2))
-                nn.init.zeros_(m.bias)
-        nn.init.orthogonal_(self.policy_head.weight, gain=0.01)
-        nn.init.orthogonal_(self.value_head.weight, gain=1.0)
-        if self.action_shape == ACTION_SHAPE:  # start out mostly driving forward, not reversing
-            with torch.no_grad():
-                self.policy_head.bias[ACCELERATE] = 1.0
-
-    def forward(self, obs: torch.Tensor) -> Tuple[MultiCategorical, torch.Tensor]:
-        logits = self.policy_head(self.actor(obs))
-        value = self.value_head(self.critic(obs)).squeeze(-1)
-        return MultiCategorical(self.action_shape).update_logits(logits), value
-
-    state_size = 0  # no memory
-
-    def initial_state(self, n: int) -> torch.Tensor:
-        return torch.zeros(n, self.state_size, device=self.value_head.weight.device)
-
-    def evaluate(self, obs: torch.Tensor, state: torch.Tensor, starts: torch.Tensor):
-        """Distribution and values for (time, batch, obs) sequences."""
-        return self(obs)
-
-    def value(self, obs: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-        return self(obs)[1]
-
-    @torch.no_grad()
-    def act(self, obs: torch.Tensor, state: torch.Tensor = None, deterministic: bool = False):
-        """(actions, log-probs, values, next memory state)."""
-        dist, value = self(obs)
-        actions = dist.mode() if deterministic else dist.sample()
-        return actions, dist.log_prob(actions), value, state
-
-
-class RecurrentActorCritic(nn.Module):
     """Actor and critic with a short memory each (GRU), so the policy can tell how the road and the
     kart have been moving. No layers are shared: value errors must not disturb the driving."""
 
@@ -117,7 +61,7 @@ class RecurrentActorCritic(nn.Module):
                 nn.init.zeros_(m.bias_ih)
         nn.init.orthogonal_(self.policy_head.weight, gain=0.01)
         nn.init.orthogonal_(self.value_head.weight, gain=1.0)
-        if self.action_shape == ACTION_SHAPE:
+        if self.action_shape == ACTION_SHAPE:  # start out mostly driving forward, not reversing
             with torch.no_grad():
                 self.policy_head.bias[ACCELERATE] = 1.0
 
@@ -158,7 +102,3 @@ class RecurrentActorCritic(nn.Module):
         dist, value, state = self(obs, state)
         actions = dist.mode() if deterministic else dist.sample()
         return actions, dist.log_prob(actions), value, state
-
-
-def build_policy(kind: str, obs_dim: int) -> nn.Module:
-    return {"mlp": ActorCritic, "gru": RecurrentActorCritic}[kind](obs_dim)

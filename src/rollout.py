@@ -1,6 +1,6 @@
 """Turn vec-env observations into policy inputs and collect PPO rollouts.
 
-Policy observation = [VAE latents of the last `num_frames` frames, race state vector].
+Policy observation = [encoder output for the last `num_frames` frames, race state vector].
 """
 from typing import List
 
@@ -9,33 +9,30 @@ import torch
 
 from src.frame_stack import FrameStack
 from src.ppo import RolloutBuffer
-from src.vae.model import SmallVAE, preprocess
+from src.road import RoadEncoder
 
 
 class ObsEncoder:
-    """Frozen image encoder (VAE or RoadEncoder): uint8 frames -> latents (B, zdim) as numpy.
+    """Frozen road encoder: uint8 frames -> latents (B, zdim) as numpy.
 
     Frames are (B, 2, 96, 144), grey and depth; an encoder gets the first `inputs` layers, the ones it
-    was trained on. Plain (B, 96, 144) grey frames work too.
+    was trained on.
     """
 
-    def __init__(self, vae: SmallVAE, device):
+    def __init__(self, model: RoadEncoder, device):
         self.device = torch.device(device)
-        self.vae = vae.to(self.device).eval()
-        self.zdim = vae.zdim
-        self.inputs = getattr(vae, "inputs", 1)
-        for p in self.vae.parameters():
+        self.model = model.to(self.device).eval()
+        self.zdim, self.inputs = model.zdim, model.inputs
+        for p in self.model.parameters():
             p.requires_grad_(False)
 
     @torch.no_grad()
     def encode(self, images: np.ndarray) -> np.ndarray:
-        if images.ndim == 4:
-            images = images[:, : self.inputs]
-        x = preprocess(torch.from_numpy(np.ascontiguousarray(images)).to(self.device))
-        return self.vae.encode(x)[0].float().cpu().numpy()
+        x = torch.from_numpy(np.ascontiguousarray(images[:, : self.inputs])).to(self.device)
+        return self.model.encode(x.float() / 255).float().cpu().numpy()
 
 
-def _episode_stats(info: dict, ep_return: float, ep_length: int) -> dict:
+def episode_stats(info: dict, ep_return: float, ep_length: int) -> dict:
     finished = bool(info.get("finish_time", 0) > 0)
     if info.get("early_end_reason"):
         reason = info["early_end_reason"]
@@ -122,7 +119,7 @@ class RolloutCollector:
                     z_final = self.encoder.encode(final["image"][None])[0]
                     final_obs = np.concatenate([self.stack.peek_with(i, z_final), final["state"]])
                     boot[(t, i)] = self._value(final_obs[None].astype(np.float32), self.memory[i : i + 1])[0]
-                finished.append(_episode_stats(info, self.ep_return[i], self.ep_length[i]))
+                finished.append(episode_stats(info, self.ep_return[i], self.ep_length[i]))
                 self.ep_return[i] = 0
                 self.ep_length[i] = 0
 

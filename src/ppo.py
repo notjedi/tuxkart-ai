@@ -28,7 +28,7 @@ class PPOConfig:
     ent_coef: float = 0.01
     max_grad_norm: float = 0.5
     norm_adv: bool = True
-    chunk: int = 1  # steps per training sequence; > 1 for policies with memory
+    chunk: int = 16  # steps per training sequence, so the policy's memory is trained too
 
     def to_dict(self) -> dict:
         return asdict(self)

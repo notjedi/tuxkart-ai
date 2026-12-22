@@ -2,8 +2,17 @@ import numpy as np
 import pytest
 
 from src.features import (
-    ACTION_SPACE, ATTACHMENT_VALUES, STATE_DIM, PathDistance, action_to_controls, depth_to_byte, encode_state,
-    lap_progress, local_velocity, progress_term, to_gray,
+    ACTION_SPACE,
+    ATTACHMENT_VALUES,
+    STATE_DIM,
+    PathDistance,
+    action_to_controls,
+    depth_to_byte,
+    encode_state,
+    lap_progress,
+    local_velocity,
+    progress_term,
+    to_gray,
 )
 from src.geometry import TrackGeometry
 

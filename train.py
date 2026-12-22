@@ -1,10 +1,9 @@
-"""Train the PPO agent on SuperTuxKart with a frozen image encoder (RoadEncoder, or the older SmallVAE).
+"""Train the PPO agent on SuperTuxKart with a frozen road encoder.
 
 Usage: .venv/bin/python train.py --run_name my-run --pin_tracks --num_envs 18 [--total_steps 8000000] [--resume]
 Everything the run produces goes in runs/<run_name>/ (see src/runlog.py).
 """
 import argparse
-import hashlib
 import time
 from pathlib import Path
 
@@ -13,27 +12,19 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 from torch.utils.tensorboard import SummaryWriter
 
-from src.device import load_checkpoint, resolve_device
-from src.evaluate import check_layout, evaluate, make_eval_venv, record_laps
+from src.checkpoint import check_encoder_match, check_layout, fingerprint, load_checkpoint, load_encoder
+from src.device import resolve_device
+from src.evaluate import evaluate, make_eval_venv, record_laps
 from src.features import ACTION_SPACE, STATE_DIM
-from src.model import build_policy
+from src.model import ActorCritic
 from src.ppo import PPOConfig, RolloutBuffer, ppo_update
-from src.road import RoadEncoder
 from src.rollout import ObsEncoder, RolloutCollector
 from src.runlog import RunLog
-from src.utils import STK, make_env
-from src.vae.model import SmallVAE
+from src.utils import STK, make_env, parse_reverse
 
 ROOT = Path(__file__).absolute().parent
 # training tracks, easy to hard, that pick the best checkpoint; held-out tracks are only reported
 EVAL_TRAIN_TRACKS = ["lighthouse", "hacienda", "abyss", "black_forest", "snowtuxpeak", "zengarden"]
-
-
-def _reverse(value: str):
-    value = value.lower()
-    if value not in ("true", "false", "random"):
-        raise argparse.ArgumentTypeError("use true, false or random")
-    return None if value == "random" else value == "true"
 
 
 def parse_args(argv=None):
@@ -43,7 +34,7 @@ def parse_args(argv=None):
     p.add_argument("--track", type=str, nargs="+", choices=STK.TRAIN_TRACKS, default=STK.TRAIN_TRACKS,
                    help="tracks to train on (default: all but the held-out ones, which are refused)")
     p.add_argument("--kart", type=str, choices=STK.KARTS + ["random"], default="tux")
-    p.add_argument("--reverse", type=_reverse, default=False, help="true, false or random")
+    p.add_argument("--reverse", type=parse_reverse, default=False, help="true, false or random")
     p.add_argument("--num_karts", type=int, default=5)
     p.add_argument("--difficulty", type=int, default=1)
     p.add_argument("--quality", type=str, choices=list(STK.GRAPHICS), default=STK.DEFAULT_QUALITY)
@@ -65,13 +56,12 @@ def parse_args(argv=None):
     p.add_argument("--epochs", type=int, default=defaults.epochs)
     p.add_argument("--minibatch_size", type=int, default=defaults.minibatch_size)
     # models and devices
-    p.add_argument("--encoder_path", "--vae_path", dest="vae_path", type=Path, default=ROOT / "models" / "road.pth",
-                   help="image encoder checkpoint: road encoder (train_road.py) or VAE (train_vae.py)")
-    p.add_argument("--policy", choices=["gru", "mlp"], default="gru", help="gru has a short memory")
+    p.add_argument("--encoder_path", type=Path, default=ROOT / "models" / "road-depth.pth",
+                   help="road encoder from train_road.py")
     p.add_argument("--num_frames", type=int, default=2, help="encoded frames the policy sees at once")
-    p.add_argument("--chunk", type=int, default=16, help="gru: decisions per training sequence")
-    p.add_argument("--vae_device", type=str, default="auto", help="locked by bench.py: mps on Apple")
-    p.add_argument("--policy_device", type=str, default="cpu", help="locked by bench.py: tiny MLP")
+    p.add_argument("--chunk", type=int, default=16, help="decisions per training sequence")
+    p.add_argument("--encoder_device", type=str, default="auto", help="locked by bench.py: mps on Apple")
+    p.add_argument("--policy_device", type=str, default="cpu", help="locked by bench.py: tiny network")
     # bookkeeping
     p.add_argument("--run_name", type=str, default=None, help="folder under --runs_dir (default: date and time)")
     p.add_argument("--runs_dir", type=Path, default=ROOT / "runs")
@@ -99,47 +89,12 @@ def eval_race_args(race_args: dict) -> dict:
     return {**race_args, "reverse": False}
 
 
-def vae_fingerprint(path: Path) -> str:
-    """sha256 of the VAE checkpoint file, stored with the policy it was trained against."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def check_vae_match(ckpt: dict, vae_path: Path):
-    """Refuse to pair a policy with a VAE other than the one it was trained on."""
-    expected = ckpt.get("config", {}).get("vae_sha256")
-    if expected is not None and expected != vae_fingerprint(vae_path):
-        raise ValueError(
-            f"{vae_path} is a different VAE from the one this policy was trained with; "
-            "its latents would not mean what the policy expects"
-        )
-
-
-def init_model_from(model, ckpt_path: Path, vae_path: Path, device):
+def init_model_from(model, ckpt_path: Path, encoder_path: Path, device):
     """Copy policy weights from another run's checkpoint (curriculum warm start)."""
     ckpt = load_checkpoint(ckpt_path, device)
-    check_vae_match(ckpt, vae_path)
+    check_encoder_match(ckpt, encoder_path)
     check_layout(ckpt)
     model.load_state_dict(ckpt["model"])
-
-
-def load_encoder(path: Path, device):
-    """Road encoder or VAE, whichever the checkpoint holds."""
-    ckpt = load_checkpoint(path, device)
-    if ckpt.get("kind") == "road":
-        model = RoadEncoder(ckpt.get("inputs", 1))  # encoders from before depth read grey only
-        model.load_state_dict(ckpt["model"])
-        return model
-    vae = SmallVAE(ckpt["zdim"])
-    vae.load_state_dict(ckpt["model"])
-    return vae
-
-
-def load_policy(ckpt: dict, zdim: int):
-    """Policy from a training checkpoint, on the cpu."""
-    config = ckpt["config"]
-    model = build_policy(config.get("policy", "mlp"), config["num_frames"] * zdim + STATE_DIM)
-    model.load_state_dict(ckpt["model"])
-    return model
 
 
 def checkpoint_score(laps: list) -> float:
@@ -155,7 +110,7 @@ def main(args):
         raise FileExistsError(f"{latest_path} exists; pass --resume to continue it or another --run_name")
     torch.manual_seed(args.seed)
     np_rng = np.random.default_rng(args.seed)
-    vae_device = resolve_device(args.vae_device)
+    encoder_device = resolve_device(args.encoder_device)
     policy_device = resolve_device(args.policy_device)
     race_args = {
         "track": args.track,
@@ -166,30 +121,30 @@ def main(args):
     }
     cfg = PPOConfig(
         num_steps=args.num_steps, lr=args.lr, ent_coef=args.ent_coef, gamma=args.gamma,
-        epochs=args.epochs, minibatch_size=args.minibatch_size, chunk=args.chunk if args.policy == "gru" else 1,
+        epochs=args.epochs, minibatch_size=args.minibatch_size, chunk=args.chunk,
     )
 
-    encoder = ObsEncoder(load_encoder(args.vae_path, vae_device), vae_device)
+    encoder = ObsEncoder(load_encoder(args.encoder_path, encoder_device), encoder_device)
     obs_dim = args.num_frames * encoder.zdim + STATE_DIM
-    model = build_policy(args.policy, obs_dim).to(policy_device)
+    model = ActorCritic(obs_dim).to(policy_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=cfg.adam_eps)
 
-    vae_sha256 = vae_fingerprint(args.vae_path)
+    encoder_sha256 = fingerprint(args.encoder_path)
     update, global_step, best_score = 0, 0, -float("inf")
     if args.resume and latest_path.exists():
         ckpt = load_checkpoint(latest_path, policy_device)
-        check_vae_match(ckpt, args.vae_path)
+        check_encoder_match(ckpt, args.encoder_path)
         check_layout(ckpt)
         model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
         update, global_step, best_score = ckpt["update"], ckpt["global_step"], ckpt["best_score"]
         print(f"resumed from update {update}, step {global_step}")
     elif args.init_from is not None:
-        init_model_from(model, args.init_from, args.vae_path, policy_device)
+        init_model_from(model, args.init_from, args.encoder_path, policy_device)
         print(f"initialised policy from {args.init_from}")
 
     log = RunLog(run_dir, SummaryWriter(run_dir / "tb"))
-    log.write_config(vars(args), ppo=cfg.to_dict(), vae_sha256=vae_sha256, eval_train_tracks=EVAL_TRAIN_TRACKS)
+    log.write_config(vars(args), ppo=cfg.to_dict(), encoder_sha256=encoder_sha256, eval_train_tracks=EVAL_TRAIN_TRACKS)
 
     def save(path: Path):
         config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
@@ -197,7 +152,7 @@ def main(args):
             {
                 "model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": update,
                 "global_step": global_step, "best_score": best_score,
-                "config": {**config, "zdim": encoder.zdim, "vae_sha256": vae_sha256,
+                "config": {**config, "zdim": encoder.zdim, "encoder_sha256": encoder_sha256,
                            "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)},
             },
             path,

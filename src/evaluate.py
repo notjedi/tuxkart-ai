@@ -7,23 +7,12 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from src.env import SkipFrame, StateObservation, STKAgent, STKEnv, STKReward
-from src.features import ACTION_SPACE, STATE_DIM, depth_to_byte, to_gray
+from src.features import depth_to_byte, to_gray
 from src.frame_stack import FrameStack
-from src.rollout import _episode_stats
+from src.rollout import episode_stats
 from src.utils import STK, make_env
 
 FPS = 1 / STK.STEP_SIZE
-
-
-def check_layout(ckpt: dict):
-    """Refuse checkpoints trained with other inputs or outputs (V1 had 31 state values, 6 heads)."""
-    config = ckpt.get("config", {})
-    found = (config.get("state_dim"), tuple(config.get("action_space", ())))
-    if found != (STATE_DIM, ACTION_SPACE):
-        raise ValueError(
-            f"this policy was trained with state/action layout {found}, the code uses "
-            f"{(STATE_DIM, ACTION_SPACE)}; check out the commit it was trained with (V1: 8f4fb5f)"
-        )
 
 
 def split_of(track: str) -> str:
@@ -63,7 +52,7 @@ def evaluate(venv, encoder, model, num_frames: int, device, laps: int, determini
         memory = memory * torch.from_numpy(~np.asarray(dones, bool)).to(memory.device)[:, None]
         for i in np.flatnonzero(dones):
             if done_laps[i] < laps:
-                stats = _episode_stats(infos[i], returns[i], lengths[i])
+                stats = episode_stats(infos[i], returns[i], lengths[i])
                 records.append({"split": split_of(stats["track"]), "lap": int(done_laps[i]), **stats})
             done_laps[i] += 1
             returns[i], lengths[i] = 0, 0
