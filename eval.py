@@ -53,7 +53,7 @@ def main(args):
     ]
     for tracks, laps in groups:
         for start in range(0, len(tracks), args.envs):
-            venv = make_eval_venv(tracks[start : start + args.envs], race_args, args.quality, args.max_steps)
+            venv = make_eval_venv(tracks[start : start + args.envs], race_args, args.quality, args.max_steps, encoder.detail)
             try:
                 rows = evaluate(venv, encoder, model, num_frames, cpu, laps, not args.stochastic)
             finally:

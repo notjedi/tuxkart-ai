@@ -21,7 +21,7 @@ RACE_ARGS = {"track": "lighthouse", "kart": "tux", "reverse": False}
 
 def bench_env(quality: str, num_envs: int, decisions: int, frames_dir: Path = None) -> float:
     venv = SubprocVecEnv(
-        [make_env(i, quality, RACE_ARGS) for i in range(num_envs)], start_method="spawn"
+        [make_env(i, quality, RACE_ARGS, detail=2) for i in range(num_envs)], start_method="spawn"
     )
     try:
         obs = venv.reset()
@@ -52,7 +52,7 @@ def bench_nets(device: torch.device, batch: int, repeats: int = 50):
     obs_dim = 2 * encoder.zdim + STATE_DIM
     policy = ActorCritic(obs_dim).to(device)
     memory = policy.initial_state(batch)
-    frames = np.random.randint(0, 256, (batch, 2, 96, 144), dtype=np.uint8)
+    frames = np.random.randint(0, 256, (batch, 4, 96, 144), dtype=np.uint8)
     obs = np.random.randn(batch, obs_dim).astype(np.float32)
 
     def encoder_step():

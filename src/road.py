@@ -1,6 +1,7 @@
-"""Teach an encoder to read the road.
+"""Teach an encoder to read the road and see what is on it.
 
-Track geometry is used here only to label training frames ("where does the road go from here?").
+Track geometry and the game's instance map are used here only to label training frames ("where does
+the road go from here?", "is there a banana?").
 When racing, the encoder gets the picture and nothing else.
 """
 import zlib
@@ -11,15 +12,23 @@ from torch import nn
 
 from src.features import ACCELERATE, BRAKE, COAST
 from src.geometry import TrackGeometry
+from src.items import CELLS, FAR, ITEM_LABELS, KINDS, item_labels, item_map, nearness, objects_of
 from src.utils import STK
 
 AHEAD = (5, 10, 20, 30, 40)  # metres along the road
-LABELS = (
+ROAD_LABELS = (
     [f"right_{d}" for d in AHEAD] + [f"forward_{d}" for d in AHEAD]  # road point / distance, kart's view
     + ["offset", "heading_sin", "heading_cos", "half_width", "on_track"]
 )
-NUM_LABELS = len(LABELS)
-MIRRORED = [i for i, name in enumerate(LABELS) if name.startswith("right_") or name in ("offset", "heading_sin")]
+LABELS = ROAD_LABELS + ITEM_LABELS
+NUM_ROAD, NUM_LABELS = len(ROAD_LABELS), len(LABELS)
+MIRRORED = [i for i, name in enumerate(LABELS)
+            if name.startswith("right_") or name.endswith("_side") or name in ("offset", "heading_sin")]
+DETAIL = 2  # the game renders this many times larger for encoders that see colour, see `picture`
+GROUPS = {  # share of every training batch; fixed on purpose
+    "sharp turn": 0.25, "box or nitro": 0.20, "banana": 0.20, "rival": 0.15, "lost": 0.10, "normal": 0.10,
+}
+STARTS = {"anywhere": 0.25, "box": 0.1, "nitro": 0.1, "banana": 0.2, "bend": 0.2, "lost": 0.15}  # when recording
 
 
 class RoadPath:
@@ -110,8 +119,36 @@ class RoadDriver:
 DRIVE = 60  # decisions (~5 s) before the next random start, so no part of a lap is out of reach
 
 
+def bends(agent, road: RoadPath) -> list:
+    """Metres along the track of every point where the road turns by more than 30 degrees within 25 m."""
+    out = []
+    for distance in np.arange(0, agent.track_length, 5.0):
+        (_, a), (_, b) = agent._spot(distance, 0), agent._spot(distance + 25, 0)
+        if abs(np.arctan2(a[2] * b[0] - a[0] * b[2], a[0] * b[0] + a[2] * b[2])) > np.pi / 6:
+            out.append(float(distance))
+    return out
+
+
+def start_somewhere(agent, rng, places: dict) -> str:
+    """Move the kart to the start of a short drive, more often to where rare things are. Returns the kind."""
+    kind = str(rng.choice(list(STARTS), p=list(STARTS.values())))
+    if kind == "lost":  # beside the road, or on it but turned away
+        beside = rng.random() < 0.5
+        side = rng.choice([-1, 1]) * rng.uniform(1.0, 1.6) if beside else rng.uniform(-0.9, 0.9)
+        agent.move_anywhere(rng, side=side, turn=rng.uniform(-1.0, 1.0) if beside else rng.uniform(1.6, 4.7))
+    elif kind == "bend" and places["bend"]:
+        agent.move_anywhere(rng, distance=rng.choice(places["bend"]) - rng.uniform(0, 20))
+    elif places.get(kind):
+        distance, side = places[kind][rng.integers(len(places[kind]))]
+        agent.move_anywhere(rng, distance=distance - rng.uniform(8, 35), side=np.clip(side + rng.normal(0, 0.5), -0.95, 0.95))
+    else:
+        agent.move_anywhere(rng)
+        kind = "anywhere"
+    return kind
+
+
 def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_prob: float = 0.35) -> dict:
-    """Labelled frames from short drives that start anywhere on the lap.
+    """Labelled frames from short drives that start all over the lap, often just before something rare.
 
     The game's own AI drives the first half (the normal view of the road), the RoadDriver the second
     (bends, edges and bad angles, which the AI hardly ever shows).
@@ -122,13 +159,16 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
 
     rng = np.random.default_rng([seed, zlib.crc32(track.encode()), int(reverse)])
     np.random.seed(int(rng.integers(2**31)))
-    agent = STKAgent(STK.get_graphic_config("ld"), dict(track=track, kart="tux", reverse=reverse, num_karts=5))
+    agent = STKAgent(STK.get_graphic_config("ld", STK.WIDTH * DETAIL, STK.HEIGHT * DETAIL),
+                     dict(track=track, kart="tux", reverse=reverse, num_karts=5))
     env = SkipFrame(STKEnv(agent), 2)
     frames = np.zeros((num_frames, *agent.frame_shape), np.uint8)
     along = np.zeros(num_frames, np.float32)
+    maps = np.zeros((num_frames, len(KINDS), *CELLS), np.uint8)
     labels, episodes = np.zeros((num_frames, NUM_LABELS), np.float32), np.zeros(num_frames, np.int32)
     by_game = np.arange(num_frames) < num_frames // 2
     count = episode = 0
+    road = places = None
     try:
         while count < num_frames:
             game = bool(by_game[count])
@@ -137,8 +177,10 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
                 agent.stop_race()
             agent.fixed_race = not game
             env.reset()
-            agent.move_anywhere(rng)
-            road = RoadPath(np.asarray(agent.track.path_nodes), np.asarray(agent.track.path_width), reverse)
+            if road is None:
+                road = RoadPath(np.asarray(agent.track.path_nodes), np.asarray(agent.track.path_width), reverse)
+                places = {**agent.find_items(), "bend": bends(agent, road)}
+            start_somewhere(agent, rng, places)
             driver, info = RoadDriver(rng), agent.get_info()
             best, since, off = info["overall_distance"], 0, 0
             for _ in range(DRIVE):
@@ -154,14 +196,21 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
                 if rng.random() < sample_prob:
                     kart = agent.state.players[0].kart
                     frames[count], episodes[count] = frame, episode
-                    labels[count] = road.labels(kart.location, kart.front)
+                    instance, objects = np.asarray(agent.race.render_data[0].instance), objects_of(agent.state, kart.id)
+                    if not instance.any():
+                        raise RuntimeError("no instance map: pystk only draws it for the first game of a process")
+                    maps[count] = item_map(objects, instance, kart.location)
+                    labels[count] = np.concatenate([
+                        road.labels(kart.location, kart.front),
+                        item_labels(objects, instance, kart.location, kart.front),
+                    ])
                     along[count] = info["overall_distance"] / agent.track_length % 1
                     count += 1
             episode += 1
     finally:
         env.close()
     return {"frames": frames, "labels": labels, "episodes": episodes, "track": track, "reverse": reverse,
-            "along": along, "driver": np.where(by_game, "game", "script")}
+            "maps": maps, "along": along, "driver": np.where(by_game, "game", "script")}
 
 
 def mirror_labels(labels: torch.Tensor) -> torch.Tensor:
@@ -171,15 +220,16 @@ def mirror_labels(labels: torch.Tensor) -> torch.Tensor:
     return labels * sign
 
 
-def augment(frames: torch.Tensor, labels: torch.Tensor) -> tuple:
+def augment(frames: torch.Tensor, labels: torch.Tensor, maps: torch.Tensor) -> tuple:
     """Mirror half the frames; vary brightness, contrast, gamma, noise and cover patches, so the
-    encoder learns the shape of the road and not the look of 18 tracks. `frames` is (B, 1 or 2, H, W) in
-    [0, 1]: grey, then depth, which is a measurement and only gets mirrored, noisy and covered."""
+    encoder learns the shape of the road and not the look of 18 tracks. `frames` is (B, C, H, W) in [0, 1]:
+    grey, then depth and colour, which only get mirrored, noisy and covered."""
     b, _, h, w = frames.shape
     r = lambda lo, hi: torch.rand(b, 1, 1, 1, device=frames.device) * (hi - lo) + lo
     flip = torch.rand(b, device=frames.device) < 0.5
     frames = torch.where(flip[:, None, None, None], frames.flip(-1), frames)
     labels = torch.where(flip[:, None], mirror_labels(labels), labels)
+    maps = torch.where(flip[:, None, None, None], maps.flip(-1), maps)
     grey, depth = frames[:, :1], frames[:, 1:]
     x = grey.clamp(1e-3, 1) ** torch.exp(r(-0.6, 0.6))
     x = (x - 0.5) * r(0.5, 1.5) + 0.5 + r(-0.25, 0.25)
@@ -189,39 +239,160 @@ def augment(frames: torch.Tensor, labels: torch.Tensor) -> tuple:
     ys, xs = torch.arange(h, device=x.device)[None, None, :, None], torch.arange(w, device=x.device)[None, None, None]
     top, left = r(0, h), r(0, w)
     patch = (ys >= top) & (ys < top + r(5, 35)) & (xs >= left) & (xs < left + r(5, 45)) & (r(0, 1) < 0.5)
-    return torch.where(patch, r(0, 1), x).clamp(0, 1), labels
+    return torch.where(patch, r(0, 1), x).clamp(0, 1), labels, maps
+
+
+class ItemFinder(nn.Module):
+    """Looks at every patch of the picture for boxes, nitro, bananas and rivals.
+
+    The same small filters slide over the whole picture, so a banana learned on the left is known on the
+    right, and tiny ones are not lost. (One layer that read the whole picture at once missed most items
+    on new tracks.)
+    """
+
+    def __init__(self, inputs: int, channels=(24, 48, 64, 64, 64)):
+        super().__init__()
+        strides, dilations = (2, 2, 1, 1, 1), (1, 1, 1, 2, 4)  # down to 24 x 36 cells, then a wider view
+        layers, c_in = [], inputs
+        for c, stride, dilation in zip(channels, strides, dilations):
+            layers += [nn.Conv2d(c_in, c, 3, stride, dilation, dilation, bias=False), nn.BatchNorm2d(c), nn.ReLU()]
+            c_in = c
+        self.net = nn.Sequential(*layers, nn.Dropout2d(0.1), nn.Conv2d(c_in, 2 * len(KINDS), 1))
+        nn.init.constant_(self.net[-1].bias[: len(KINDS)], -4.0)  # most cells are empty
+        # per kind (a, b): chance = sigmoid(a * logit + b), so that 0.5 is a coin flip (see `calibrate`)
+        self.register_buffer("calibration", torch.tensor([[1.0, 0.0]] * len(KINDS)))
+
+    def forward(self, x: torch.Tensor) -> tuple:
+        """(is it there, as logits; how near), each (B, kinds, rows, columns)."""
+        out = self.net(x - 0.5)
+        return out[:, : len(KINDS)], out[:, len(KINDS) :]
+
+    def summary(self, x: torch.Tensor) -> torch.Tensor:
+        """The nearest one of each kind, (B, 3 per kind): chance it is there, then place in the picture
+        (-1 = left edge, 1 = right edge) and nearness, both times that chance."""
+        logits, near = self(x)
+        chance, near = torch.sigmoid(logits).flatten(2), near.clamp(0, 1).flatten(2)
+        best = (chance * (0.25 + near)).argmax(2, keepdim=True)
+        seen, near = chance.gather(2, best), near.gather(2, best)
+        place = (best % CELLS[1] + 0.5) / CELLS[1] * 2 - 1
+        a, b = self.calibration.split(1, dim=1)
+        seen = torch.sigmoid(a * torch.logit(seen, 1e-6) + b)
+        return torch.cat([seen, seen * place, seen * near], dim=2).flatten(1)
 
 
 class RoadEncoder(nn.Module):
-    """Small CNN: grey frame (and depth) -> 64 features -> road labels. The policy gets both (`encode`).
+    """Small CNN: grey frame (and depth) -> 64 features -> road labels, and next to it an `ItemFinder`.
+    The policy gets all of them (`encode`).
 
-    :param inputs: 1 = grey, 2 = grey and depth
+    :param inputs: 1 = grey, 2 = grey and depth, 4 = these and colour, which only the ItemFinder sees
+    :param items: False = the encoders up to V1.3, which only read the road
     """
 
-    def __init__(self, inputs: int = 2, features: int = 64, channels=(32, 64, 96, 128, 128)):
+    def __init__(self, inputs: int = 4, items: bool = True, features: int = 64, channels=(32, 64, 96, 128, 128)):
         super().__init__()
         self.inputs, self.features = inputs, features
-        self.zdim = features + NUM_LABELS
-        layers, c_in = [], inputs
+        self.detail = DETAIL if inputs > 2 else 1
+        self.zdim = features + (NUM_LABELS if items else NUM_ROAD)
+        layers, c_in = [], min(inputs, 2)
         for i, c in enumerate(channels):
-            layers += [nn.Conv2d(c_in, c, 5 if i == 0 else 3, 2 if i < 4 else 1, 2 if i == 0 else 1, bias=False),
+            layers += [nn.Conv2d(c_in, c, 5 if i == 0 else 3, 2 if i < len(channels) - 1 else 1, 2 if i == 0 else 1, bias=False),
                        nn.BatchNorm2d(c), nn.ReLU()]
             c_in = c
         self.conv = nn.Sequential(*layers, nn.Flatten())  # 6 x 9 cells keep where things are
         self.neck = nn.Sequential(nn.Dropout(0.3), nn.Linear(c_in * 6 * 9, features), nn.LayerNorm(features))
-        self.head = nn.Sequential(nn.ReLU(), nn.Dropout(0.1), nn.Linear(features, NUM_LABELS))
+        self.head = nn.Sequential(nn.ReLU(), nn.Dropout(0.1), nn.Linear(features, NUM_ROAD))
+        self.items = ItemFinder(inputs) if items else None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.head(self.neck(self.conv(x - 0.5)))
+        """Road labels, (B, NUM_ROAD)."""
+        return self.head(self.neck(self.conv(x[:, :2] - 0.5)))
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        """What the policy gets: road labels and features, (B, zdim)."""
-        z = self.neck(self.conv(x - 0.5))
-        return torch.cat([self.head(z), z], dim=1)
+        """What the policy gets, (B, zdim): road labels, the nearest item of each kind, features."""
+        z = self.neck(self.conv(x[:, :2] - 0.5))
+        return torch.cat([self.head(z), *([self.items.summary(x)] if self.items else []), z], dim=1)
 
 
 def road_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """Sharp turns count three times: they are rare in the data and where karts leave the road."""
-    loss = nn.functional.smooth_l1_loss(pred, target, beta=0.2, reduction="none").mean(1)
-    weight = 1 + 2 * (target[:, LABELS.index("right_20")].abs() > 0.4)
-    return (loss * weight).sum() / weight.sum()
+    return nn.functional.smooth_l1_loss(pred.contiguous(), target.contiguous(), beta=0.2)  # mps needs contiguous
+
+
+def item_loss(found: tuple, maps: torch.Tensor) -> torch.Tensor:
+    """Per cell: is it there (hard cells count most, see arxiv.org/abs/1708.02002), and if so how near.
+    Cells with something too far away are left out."""
+    logits, near = found
+    there = (maps > FAR).float()
+    loss = nn.functional.binary_cross_entropy_with_logits(logits, there, reduction="none")
+    p = torch.sigmoid(logits)
+    miss = there * (1 - p) + (1 - there) * p
+    weight = (0.75 * there + 0.25 * (1 - there)) * miss**2 * (maps != FAR)
+    count = there.sum().clamp(min=1)
+    distance = nn.functional.smooth_l1_loss(near.contiguous(), nearness(maps.float()), beta=0.1, reduction="none")
+    return (loss * weight).sum() / count + (distance * there).sum() / count
+
+
+def calibrate(chance: np.ndarray, there: np.ndarray) -> tuple:
+    """(a, b) that make sigmoid(a * logit(chance) + b) a fair guess of whether the thing is there.
+
+    The finder reports its best cell out of 864 and training favours finding things, so its raw chance is
+    too high. Pictures with and without the thing weigh the same: how often it was recorded says nothing about
+    a race. Fit this on tracks the model was not trained on."""
+    x = torch.logit(torch.as_tensor(chance, dtype=torch.float64), 1e-6)
+    y = torch.as_tensor(there, dtype=torch.float64)
+    weight = torch.where(y > 0, 0.5 / y.mean(), 0.5 / (1 - y.mean()))
+    ab = torch.tensor([1.0, 0.0], dtype=torch.float64, requires_grad=True)
+    opt = torch.optim.LBFGS([ab], max_iter=100, line_search_fn="strong_wolfe")
+
+    def loss():
+        opt.zero_grad()
+        out = nn.functional.binary_cross_entropy_with_logits(ab[0] * x + ab[1], y, weight)
+        out.backward()
+        return out
+
+    opt.step(loss)
+    return tuple(ab.detach().tolist())
+
+
+def group_frames(labels: np.ndarray) -> np.ndarray:
+    """Index into `GROUPS` for each frame. A frame that fits several goes to the one with the fewest frames."""
+    of = {name: labels[:, i] for i, name in enumerate(LABELS)}
+    fits = {
+        "sharp turn": np.abs(of["right_20"]) > 0.4,
+        "box or nitro": (of["box_seen"] > 0) | (of["nitro_seen"] > 0),
+        "banana": of["banana_seen"] > 0,
+        "rival": (of["rival_seen"] > 0) & (of["rival_near"] > 0.5),  # within 20 m
+        "lost": (of["on_track"] == 0) | (of["heading_cos"] < 0),
+    }
+    names = list(GROUPS)
+    out = np.full(len(labels), names.index("normal"))
+    for name in sorted(fits, key=lambda n: -fits[n].sum()):  # the rarest last, so that it wins
+        out[fits[name]] = names.index(name)
+    return out
+
+
+class MixedBatches:
+    """Draws batches with the fixed mix of `GROUPS`.
+
+    Inside a group a track counts by the square root of its frames there: a track full of bananas does
+    not take over, and one with ten banana frames is not shown them over and over.
+    """
+
+    def __init__(self, labels: np.ndarray, tracks: np.ndarray, batch_size: int, rng):
+        self.rng, self.groups = rng, group_frames(labels)
+        share = np.array(list(GROUPS.values())) * (np.bincount(self.groups, minlength=len(GROUPS)) > 0)
+        exact = batch_size * share / share.sum()
+        self.counts = np.floor(exact).astype(int)
+        self.counts[np.argsort(self.counts - exact)[: batch_size - self.counts.sum()]] += 1
+        self.members, self.chances = [], []
+        for g in range(len(GROUPS)):
+            members = np.flatnonzero(self.groups == g)
+            _, of_track, sizes = np.unique(tracks[members], return_inverse=True, return_counts=True)
+            chance = 1 / np.sqrt(sizes[of_track]) if len(members) else np.zeros(0)
+            self.members.append(members)
+            self.chances.append(np.cumsum(chance / chance.sum()) if len(members) else chance)
+
+    def draw(self) -> np.ndarray:
+        """Frame indices of one batch, in ascending order."""
+        picks = [m[np.minimum(np.searchsorted(c, self.rng.random(n)), len(m) - 1)]
+                 for m, c, n in zip(self.members, self.chances, self.counts) if n]
+        return np.sort(np.concatenate(picks))

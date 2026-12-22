@@ -39,8 +39,10 @@ def test_a_policy_is_tied_to_its_encoder(tmp_path):
 
 def test_encoders_from_before_depth_read_grey_only(tmp_path):
     encoder = save_encoder(tmp_path / "new.pth", inputs=1)
-    torch.save({"kind": "road", "model": encoder.state_dict()}, tmp_path / "old.pth")
-    assert load_encoder(tmp_path / "old.pth", CPU).inputs == 1
+    road_only = {k: v for k, v in encoder.state_dict().items() if not k.startswith("items.")}
+    torch.save({"kind": "road", "model": road_only}, tmp_path / "old.pth")
+    old = load_encoder(tmp_path / "old.pth", CPU)
+    assert old.inputs == 1 and old.items is None and old.zdim == encoder.zdim - 12
 
 
 def test_old_versions_are_refused_with_the_tag_to_use(tmp_path):

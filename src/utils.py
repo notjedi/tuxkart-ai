@@ -124,8 +124,10 @@ def parse_reverse(value: str):
 
 
 def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps: int = 4000,
-             stick_episodes: int = 1, item_starts: float = 0.0):
+             stick_episodes: int = 1, item_starts: float = 0.0, detail: int = 1):
     """Return a thunk that builds the full env stack (used by SubprocVecEnv workers).
+
+    :param detail: render this many times larger, then average (see `picture`); use the encoder's `detail`
 
     Stack: STKAgent -> STKEnv -> STKReward(max_steps) -> SkipFrame(2) -> StateObservation.
     """
@@ -133,7 +135,7 @@ def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps
     def _init():
         from src.env import SkipFrame, StateObservation, STKAgent, STKEnv, STKReward
 
-        agent = STKAgent(STK.get_graphic_config(quality), race_args or {}, env_id, stick_episodes, item_starts)
+        agent = STKAgent(STK.get_graphic_config(quality, STK.WIDTH * detail, STK.HEIGHT * detail), race_args or {}, env_id, stick_episodes, item_starts)
         env = STKReward(STKEnv(agent), max_steps=max_steps)
         env = SkipFrame(env, 2)
         return StateObservation(env)

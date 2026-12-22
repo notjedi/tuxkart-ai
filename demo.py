@@ -47,7 +47,7 @@ class Window:
         rl.SetTraceLogLevel(rl.LOG_WARNING)
         rl.InitWindow(self.width, self.height, title.encode())
         self.race_tex = self._texture(race_w, race_h, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
-        self.view_tex = [self._texture(STK.WIDTH, STK.HEIGHT, rl.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE) for _ in range(2)]
+        self.view_tex = [self._texture(STK.WIDTH, STK.HEIGHT, rl.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE) for _ in range(2)]  # colour is not drawn
         self.bg, self.panel = colour(rl, 18, 18, 22), colour(rl, 30, 30, 36)
         self.text, self.dim = colour(rl, 230, 230, 235), colour(rl, 140, 140, 150)
         self.accent, self.bar = colour(rl, 90, 200, 120), colour(rl, 70, 110, 200)
@@ -206,7 +206,7 @@ def main(args):
                     actions, _, value, memory = model.act(policy_obs, memory, deterministic=True)
                     actions = actions.numpy()
                     panel = {
-                        "view": obs["image"][0, :encoder.inputs], "state": obs["state"][0],
+                        "view": obs["image"][0, :min(encoder.inputs, 2)], "state": obs["state"][0],
                         "latents": stack.get().reshape(num_frames, encoder.zdim),
                         "num_karts": args.num_karts, "value": float(value[0]),
                         "probs": [h.probs[0, 0].numpy() for h in dist.dist], "action": actions[0],

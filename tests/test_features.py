@@ -13,6 +13,7 @@ from src.features import (
     local_velocity,
     progress_term,
     to_gray,
+    picture,
 )
 from src.geometry import TrackGeometry
 
@@ -85,6 +86,18 @@ def test_to_gray():
     rgb[1, 1] = [255, 0, 0]
     g = to_gray(rgb)
     assert g.dtype == np.uint8 and g[0, 0] == 255 and g[1, 1] == 76 and g[0, 1] == 0
+
+
+def test_picture_layers_and_averaging():
+    rgb = np.zeros((192, 288, 3), np.uint8)
+    rgb[:2, 0], rgb[:2, 1] = (255, 0, 0), (255, 255, 255)  # half red, half white in the first small pixel
+    depth = np.ones((192, 288), np.float32)
+    big, small = picture(rgb, depth, 1), picture(rgb, depth, 2)
+    assert big.shape == (4, 192, 288) and small.shape == (4, 96, 144)
+    assert np.array_equal(big[0], to_gray(rgb)) and np.array_equal(big[1], depth_to_byte(depth))
+    assert big[2, 0, 0] > 200 and big[3, 0, 0] < 100 and (big[2:, 0, 1] == 128).all()  # white has no colour
+    assert abs(int(small[0, 0, 0]) - big[0, 0, :2].mean()) <= 1 and abs(int(small[2, 0, 0]) - big[2, 0, :2].mean()) <= 1
+    assert (small[2:, 5:] == 128).all()
 
 
 def test_depth_to_byte_is_bright_when_near_and_black_in_the_sky():

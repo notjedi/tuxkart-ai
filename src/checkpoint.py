@@ -51,7 +51,8 @@ def load_encoder(path: Path, device: torch.device) -> RoadEncoder:
     ckpt = load_checkpoint(path, device)
     if ckpt.get("kind") != "road":
         raise ValueError(f"{path} is not a road encoder; for a VAE check out tag v1.0.0 or v1.1.0")
-    model = RoadEncoder(ckpt.get("inputs", 1))  # encoders from before depth read grey only
+    # encoders from before depth read grey only, those up to V1.3 only the road
+    model = RoadEncoder(ckpt.get("inputs", 1), ckpt.get("items", False))
     model.load_state_dict(ckpt["model"])
     return model
 

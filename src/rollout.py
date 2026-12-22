@@ -15,14 +15,14 @@ from src.road import RoadEncoder
 class ObsEncoder:
     """Frozen road encoder: uint8 frames -> latents (B, zdim) as numpy.
 
-    Frames are (B, 2, 96, 144), grey and depth; an encoder gets the first `inputs` layers, the ones it
-    was trained on.
+    Frames are (B, 4, 96, 144), see `picture`; an encoder gets the first `inputs` layers, the ones it
+    was trained on. `detail` is how the game has to render for it.
     """
 
     def __init__(self, model: RoadEncoder, device):
         self.device = torch.device(device)
         self.model = model.to(self.device).eval()
-        self.zdim, self.inputs = model.zdim, model.inputs
+        self.zdim, self.inputs, self.detail = model.zdim, model.inputs, model.detail
         for p in self.model.parameters():
             p.requires_grad_(False)
 

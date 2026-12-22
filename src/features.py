@@ -187,6 +187,22 @@ def depth_to_byte(depth: np.ndarray) -> np.ndarray:
     return np.clip(255 * np.sqrt(np.clip(1 - np.asarray(depth, np.float32), 0, 1) / 0.45), 0, 255).astype(np.uint8)
 
 
+def picture(rgb: np.ndarray, depth: np.ndarray, detail: int = 1) -> np.ndarray:
+    """What the encoders see, uint8 (4, H, W): grey, depth, and how much redder and bluer than grey each
+    spot is (128 = not at all). The game's picture is `detail` times larger; blocks of pixels are averaged,
+    which keeps small things visible."""
+    rgb, near = shrink(rgb, detail), shrink(depth_to_byte(depth), detail)
+    luma = rgb @ _GRAY_WEIGHTS
+    layers = np.stack([luma, near, (rgb[..., 0] - luma) / 2 + 128, (rgb[..., 2] - luma) / 2 + 128])
+    return np.clip(np.rint(layers), 0, 255).astype(np.uint8)
+
+
+def shrink(x: np.ndarray, by: int) -> np.ndarray:
+    """Average of every block of `by` x `by` pixels of a uint8 picture, as float32."""
+    total = sum(x[i::by, j::by].astype(np.uint16) for i in range(by) for j in range(by))
+    return total.astype(np.float32) / by**2
+
+
 def lap_progress(overall_distance: float, finish_time: float, laps: int, track_length: float) -> float:
     """Race completion in [0, 1] from the monotonic overall distance.
 

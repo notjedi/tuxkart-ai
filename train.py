@@ -56,7 +56,7 @@ def parse_args(argv=None):
     p.add_argument("--epochs", type=int, default=defaults.epochs)
     p.add_argument("--minibatch_size", type=int, default=defaults.minibatch_size)
     # models and devices
-    p.add_argument("--encoder_path", type=Path, default=ROOT / "models" / "road-depth.pth",
+    p.add_argument("--encoder_path", type=Path, default=ROOT / "models" / "road-items.pth",
                    help="road encoder from train_road.py")
     p.add_argument("--num_frames", type=int, default=2, help="encoded frames the policy sees at once")
     p.add_argument("--chunk", type=int, default=16, help="decisions per training sequence")
@@ -176,7 +176,7 @@ def main(args):
     venv = SubprocVecEnv(
         [
             make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps,
-                     args.stick_episodes, args.item_starts)
+                     args.stick_episodes, args.item_starts, encoder.detail)
             for i in range(args.num_envs)
         ],
         start_method="spawn",

@@ -21,12 +21,13 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 | **V1.1** ([`v1.1.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.1.0)) | Only what a player knows as input. Simpler reward: no pay for pressing buttons. Two tracks held out for good. A full log per run, `compare.py`. | Finishes no lap: the VAE does not tell it where the road goes |
 | **V1.2** ([`v1.2.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.2.0)) | Road encoder instead of the VAE. Actor and critic get a short memory (GRU). 2 frames instead of 5. | Best on forward laps, from the picture alone |
 | **V1.3** ([`v1.3.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.3.0)) | Starts from V1.2. Practice starts at items, +2 for hitting a rival, reversed tracks, 6.8 s instead of 2.3 s to get back on the road. | Level with V1.2 |
-| **since V1.3** | Progress measured from the kart's position ([`0838450`](https://github.com/notjedi/tuxkart-ai/commit/0838450)), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth ([`b3b00bd`](https://github.com/notjedi/tuxkart-ai/commit/b3b00bd)). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
+| **V1.4** ([`v1.4.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.4.0)) | Encoder only, no new policy yet. It also spots boxes, nitro, bananas and rivals, from grey + depth + colour. Fixed share of rare scenes in every training batch. | Finds 99% of close boxes and 82% of close bananas on held-out tracks; road reading no worse |
+| **between V1.3 and V1.4** | Progress measured from the kart's position ([`0838450`](https://github.com/notjedi/tuxkart-ai/commit/0838450)), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth ([`b3b00bd`](https://github.com/notjedi/tuxkart-ai/commit/b3b00bd)). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
 
 Each version is a git tag: `git checkout v1.2.0` gives the code that trained it. The VAE and the policy
 without memory are gone from the current code; V1 and V1.1 models need their own tag.
 
-Next: train a policy on the grey + depth encoder.
+Next: train a policy on the V1.4 encoder.
 
 ## Architecture (V1.2 and V1.3)
 
@@ -43,8 +44,9 @@ what a player knows (26) ──────────────────�
   Track geometry labels its training frames and is never an input. It hands the policy its 15 answers
   and 64 features. Trained on 122k frames from the 18 training tracks in both directions, then frozen.
   V1.2 and V1.3 read the grey picture (`models/road.pth`). The newer encoder also reads the game's
-  depth picture (`models/road-depth.pth`); no policy has been trained on it yet.
-- **The newer encoder's training frames** come from 5 s drives that start anywhere on a lap: half driven by the game's
+  depth picture (`models/road-depth.pth`), and V1.4 adds items (below). No policy has been trained on
+  either yet.
+- **The newer encoders' training frames** come from 5 s drives that start anywhere on a lap: half driven by the game's
   AI (the normal view), half by a script that wanders and swerves (bends, edges, bad angles).
 - **Policy** (`src/model.py`): actor and critic each have a short memory (GRU), wiped at every new
   episode. PPO trains it on sequences of 16 decisions.
@@ -53,12 +55,40 @@ what a player knows (26) ──────────────────�
 - **Speed** (M1 Pro): the encoder runs on MPS and the policy on CPU. Fixed-track resets use
   `race.restart()` (about 3 ms instead of about 600 ms).
 
-How often each encoder tells which side a sharp turn goes to, on the two held-out tracks:
+### The V1.4 encoder
 
-| Encoder | Right side | Error 20 m ahead, in turns |
+```
+grey, depth ─────────► road CNN (as before) ─► 6 x 9 cells ─► 64 features ─► 15 road answers ─┐
+                                                                                              ├─► 91 per frame
+grey, depth, colour ─► item CNN (new) ─► 24 x 36 cells ─► nearest box, nitro, banana, rival ──┘
+```
+
+- **Item CNN** (`ItemFinder`, 0.1M params): asks of every cell "is one here, and how near?". The policy gets
+  the nearest one of each kind: how sure, left or right, how near (4 x 3 numbers). The game's instance map
+  labels the training frames and is never an input. The two CNNs share no layers.
+- **Colour** is two extra layers: how much redder and bluer than grey each spot is. The game renders at
+  288x192 and is averaged down to 144x96, which costs about 12% of its speed.
+- **Every training batch has a fixed mix**: sharp turns 25%, boxes and nitro 20%, bananas 20%, rivals within
+  20 m 15%, off the road or backwards 10%, normal driving 10%.
+- **Calibration**: the raw confidence is too high, so it is corrected on 4 tracks left out of a second training.
+
+On 4,000 frames of the two held-out tracks, with random starts and bad angles (harder than the frames
+behind the 94% above, which are not comparable):
+
+| Encoder | Sharp turns, right side | Error 20 m ahead, in turns |
 |---|---|---|
-| grey (V1.2, V1.3) | 86% | 6.7 m |
-| grey + depth | 94% | 4.5 m |
+| grey (V1.2, V1.3) | 78% | 9.0 m |
+| grey + depth | 86% | 6.4 m |
+| V1.4 | 88% | 6.1 m |
+
+| V1.4 on held-out tracks | Found within 15 m | Reported when there is none |
+|---|---|---|
+| box | 99% | 4% |
+| nitro | 93% | 17% |
+| banana, gum | 82% | 32% |
+| rival | 92% | 17% |
+
+Bananas are the weak spot: 99% found on `candela_city`, 68% on `xr591`.
 
 ### Inputs
 
@@ -190,7 +220,8 @@ library that defines that symbol.
 
 ```bash
 python train_road.py --collect                        # label frames on the training tracks
-python train_road.py --epochs 12 --out models/road-depth.pth
+python train_road.py --val_tracks hacienda zengarden snowmountain scotland --out models/road-items-val.pth
+python train_road.py --out models/road-items.pth --calibration models/road-items-val.pth
 python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.6 --reverse random --stick_episodes 10 --total_steps 8000000
 python eval.py --model_path runs/v1.3/ppo-best.pth --laps 5 --held_out_laps 10 --video
 python compare.py runs/v1.3 runs/other                # side by side, per track
@@ -207,7 +238,7 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 
 | Path | What |
 |---|---|
-| `train_road.py`, `src/road.py` | road encoder: frame collection, labels, network, training |
+| `train_road.py`, `src/road.py`, `src/items.py` | encoder: frame collection, labels, network, training |
 | `train.py`, `src/ppo.py`, `src/model.py`, `src/rollout.py`, `src/frame_stack.py` | policy training |
 | `src/env.py`, `src/features.py`, `src/geometry.py`, `src/utils.py` | the game: env, reward, inputs, tracks |
 | `src/checkpoint.py`, `src/device.py`, `src/runlog.py` | loading models, picking a device, run logs |
@@ -245,6 +276,9 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 * The game's `overall_distance` freezes or jumps on some reversed tracks, so measure progress from the
   kart's position
 * Encoder frames collected from the start line only left up to 55% of a lap unseen; start anywhere
+* Colour is what makes small items visible: on 4 tracks left out of training, close nitro found went from 24%
+  to 91% and bananas from 51% to 80%. Twice the picture size or a 5x5 kernel without colour hardly helped
+* pystk only draws the instance map for the first game of a process; later ones get an empty map
 
 ## References
 

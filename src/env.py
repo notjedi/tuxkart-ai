@@ -14,19 +14,20 @@ from gym.spaces import Box, Dict, MultiDiscrete
 from src.features import (
     ACCELERATE,
     ACTION_SPACE,
-    NEUTRAL_ACTION,
-    STATE_DIM,
     HitDetector,
+    NEUTRAL_ACTION,
     PathDistance,
+    STATE_DIM,
     action_to_controls,
-    depth_to_byte,
     encode_state,
     lap_progress,
     local_velocity,
+    picture,
     progress_term,
-    to_gray,
 )
 from src.geometry import TrackGeometry
+from src.items import kind_of
+from src.utils import STK
 
 WARMUP_STEPS = 10
 
@@ -67,7 +68,8 @@ class STKAgent:
         self.fixed_race = is_fixed_race(self.race_args)
         self.stick_episodes = max(1, int(stick_episodes))
         self._restarts_left = 0
-        self.frame_shape = (2, graphics.screen_height, graphics.screen_width)  # grey picture, depth
+        self.detail = graphics.screen_height // STK.HEIGHT
+        self.frame_shape = (4, STK.HEIGHT, STK.WIDTH)  # see `picture`
         self.race = None
         self.config = None
         self.state = pystk.WorldState()
@@ -107,7 +109,7 @@ class STKAgent:
         self.state.update()
         self._track_distances()
         view = self.race.render_data[0]
-        self.image = np.stack([to_gray(np.asarray(view.image)), depth_to_byte(view.depth)])
+        self.image = picture(np.asarray(view.image), np.asarray(view.depth), self.detail)
 
     def _track_distances(self):
         karts = self.state.karts
@@ -143,12 +145,11 @@ class STKAgent:
             self._advance()
         return self.image
 
-    def _find_items(self) -> list:
-        """[boxes, bananas] on the road, each as (metres along the track, side -1 to 1)."""
-        places, nodes = {"box": [], "banana": []}, self.geometry.path_nodes
-        kinds = {int(pystk.Item.Type.BONUS_BOX): "box", int(pystk.Item.Type.BANANA): "banana"}
+    def find_items(self) -> dict:
+        """Boxes, nitro and bananas on the road, each as a list of (metres along the track, side -1 to 1)."""
+        places, nodes = {"box": [], "nitro": [], "banana": []}, self.geometry.path_nodes
         for item in self.state.items:
-            kind, at = kinds.get(int(item.type)), np.asarray(item.location, np.float64)
+            kind, at = kind_of(item), np.asarray(item.location, np.float64)
             pose = self.geometry.query(at, at + 1.0)
             start, end = nodes[pose.segment]
             t = float(np.clip((at - start) @ (end - start) / max((end - start) @ (end - start), 1e-9), 0, 1))
@@ -157,7 +158,7 @@ class STKAgent:
                 side = -pose.offset / max(pose.half_width, 1e-6)
                 if np.linalg.norm(self._spot(along - 7.5, side)[0] - at) < 12:  # else the path jumps here
                     places[kind].append((along, side))
-        return [kind for kind in (places["box"], places["banana"]) if kind]
+        return places
 
     def _spot(self, distance: float, side: float) -> tuple:
         """(position, direction) `distance` metres along the track, `side` (-1 to 1) across it."""
@@ -171,17 +172,18 @@ class STKAgent:
         width = 0.5 * self.geometry.path_width.reshape(-1)[s]
         return start + t * (end - start) + side * width * right, ahead
 
-    def _place(self, kart_id: int, distance: float, side: float):
-        """Put a kart there, facing along the track."""
+    def _place(self, kart_id: int, distance: float, side: float, turn: float = 0.0):
+        """Put a kart there, facing along the track, or `turn` radians to the right of it."""
         where, ahead = self._spot(distance, side)
         where = where + [0, 0.5, 0]
-        yaw = np.arctan2(ahead[0], ahead[2])
+        yaw = np.arctan2(ahead[0], ahead[2]) + turn
         self.state.set_kart_location(kart_id, where.tolist(), [0.0, float(np.sin(yaw / 2)), 0.0, float(np.cos(yaw / 2))], 10.0)
 
-    def move_anywhere(self, rng):
-        """This kart at a random point of the lap, facing along the track, with the rivals around it."""
-        me, distance = self.state.players[0].kart.id, rng.uniform(0, self.track_length)
-        self._place(me, distance, rng.uniform(-0.9, 0.9))
+    def move_anywhere(self, rng, distance: float = None, side: float = None, turn: float = 0.0):
+        """This kart at a point of the lap (random unless given), with the rivals around it."""
+        me = self.state.players[0].kart.id
+        distance = rng.uniform(0, self.track_length) if distance is None else distance
+        self._place(me, distance, rng.uniform(-0.9, 0.9) if side is None else side, turn)
         for kart in self.state.karts:
             if kart.id != me:
                 self._place(kart.id, distance + rng.choice([-1, 1]) * rng.uniform(4, 30), rng.uniform(-0.8, 0.8))
@@ -225,7 +227,8 @@ class STKAgent:
         if self.item_starts > 0:
             self.race.step(self.action)
             self.state.update()
-            self.item_places = self._find_items()
+            found = self.find_items()
+            self.item_places = [found[kind] for kind in ("box", "banana") if found[kind]]
 
     def step(self, action=None):
         self._advance(action)
