@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from src.road import (
-    AHEAD, LABELS, NUM_LABELS, RoadDriver, RoadEncoder, RoadPath, collect_track, mirror_labels, road_loss,
+    AHEAD, LABELS, NUM_LABELS, RoadDriver, RoadEncoder, RoadPath, augment, collect_track, mirror_labels, road_loss,
 )
 from src.utils import STK
 
@@ -81,10 +81,33 @@ def test_driver_steers_back_to_its_line():
     assert left_of_line[1] == 2 and right_of_line[1] == 0
 
 
-def test_encoder_plugs_into_the_policy_and_learns():
+def test_augment_mirrors_depth_but_keeps_its_distances():
+    """Brightness is the look of a track; depth is how far things are, so it must not be changed."""
     torch.manual_seed(0)
-    model = RoadEncoder()
-    x, y = torch.rand(16, 1, 96, 144), torch.randn(16, NUM_LABELS)
+    depth = torch.linspace(0, 1, 144).expand(64, 1, 96, 144)
+    x, _ = augment(torch.cat([depth, depth], 1), torch.zeros(64, NUM_LABELS))
+    error = torch.minimum((x[:, 1:] - depth).abs(), (x[:, 1:] - depth.flip(-1)).abs())
+    assert x.shape == (64, 2, 96, 144)
+    assert error.flatten(1).median(1).values.max() < 0.03  # apart from the covered patches
+    grey = torch.minimum((x[:, :1] - depth).abs(), (x[:, :1] - depth.flip(-1)).abs())
+    assert grey.mean() > 0.08
+
+
+def test_mistakes_on_sharp_turns_cost_more():
+    straight_road, sharp = torch.zeros(1, NUM_LABELS), torch.zeros(1, NUM_LABELS)
+    sharp[0, LABELS.index("right_20")] = 0.6
+    batch = torch.cat([straight_road, sharp])
+    wrong_on_straight, wrong_on_turn = batch.clone(), batch.clone()
+    wrong_on_straight[0] += 0.5
+    wrong_on_turn[1] += 0.5
+    assert road_loss(wrong_on_turn, batch) == pytest.approx(3 * road_loss(wrong_on_straight, batch).item())
+
+
+@pytest.mark.parametrize("inputs", [1, 2])
+def test_encoder_plugs_into_the_policy_and_learns(inputs):
+    torch.manual_seed(0)
+    model = RoadEncoder(inputs)
+    x, y = torch.rand(16, inputs, 96, 144), torch.randn(16, NUM_LABELS)
     z = model.encode(x)[0]
     assert z.shape == (16, model.zdim)
     opt = torch.optim.Adam(model.parameters(), 1e-3)
@@ -105,9 +128,12 @@ def test_collector_refuses_held_out_tracks():
 @pytest.mark.slow
 @pytest.mark.parametrize("reverse", [False, True])
 def test_collected_labels_match_the_real_race(reverse):
-    data = collect_track("lighthouse", reverse, 150, 0)
-    assert data["frames"].shape == (150, 96, 144) and data["labels"].shape == (150, NUM_LABELS)
+    data = collect_track("lighthouse", reverse, 300, 0)
+    assert data["frames"].shape == (300, 2, 96, 144) and data["labels"].shape == (300, NUM_LABELS)
     label = dict(zip(LABELS, data["labels"].T))
     assert np.isfinite(data["labels"]).all() and data["frames"].std() > 0
     assert label["heading_cos"].mean() > 0.7 and label["forward_10"].mean() > 0.6
+    assert data["frames"][:, 1].std() > 0  # depth
+    assert (data["driver"] == "game").sum() == 150 and (data["driver"] == "script").sum() == 150
+    assert np.ptp(data["along"]) > 0.7  # drives start all over the lap
     assert label["on_track"].mean() > 0.5 and label["offset"].std() > 0.1  # drives, but wanders

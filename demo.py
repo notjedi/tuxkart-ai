@@ -1,7 +1,8 @@
 """Watch a trained agent race, live, in colour, at game speed.
 
 The game renders large and in colour. The policy still gets the frame it was trained on:
-shrunk to 144x96 and turned grey. Above the race: everything the model gets (its grey frame, image features, race state). Below:
+shrunk to 144x96, grey, with depth if its encoder reads it. Above the race: everything the model gets
+(its frame, image features, race state). Below:
 what it outputs (probability of each action, the one taken, and its value estimate).
 Every sim step is shown, so the window runs at the game's real rate (1 / step_size ~ 22 fps).
 
@@ -50,7 +51,7 @@ class Window:
         rl.SetTraceLogLevel(rl.LOG_WARNING)
         rl.InitWindow(self.width, self.height, title.encode())
         self.race_tex = self._texture(race_w, race_h, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
-        self.view_tex = self._texture(STK.WIDTH, STK.HEIGHT, rl.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+        self.view_tex = [self._texture(STK.WIDTH, STK.HEIGHT, rl.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE) for _ in range(2)]
         self.bg, self.panel = colour(rl, 18, 18, 22), colour(rl, 30, 30, 36)
         self.text, self.dim = colour(rl, 230, 230, 235), colour(rl, 140, 140, 150)
         self.accent, self.bar = colour(rl, 90, 200, 120), colour(rl, 70, 110, 200)
@@ -89,13 +90,19 @@ class Window:
         x0, y0 = PAD, PAD
         self.text_at("MODEL INPUTS", x0, y0, 16, self.dim)
         y = y0 + 24
-        self.text_at("frame the model sees (144x96 grey)", x0, y, 12, self.dim)
-        rl.UpdateTexture(self.view_tex, rl.ffi.from_buffer(np.ascontiguousarray(d["view"])))
-        rl.DrawTextureEx(self.view_tex, rl.ffi.new("Vector2 *", [x0, y + 16])[0], 0.0, 1.5, rl.WHITE)
+        # grey, and depth if the encoder reads it: side by side, or one larger picture
+        layers = d["view"]
+        size = 1.5 if len(layers) == 1 else 1.0
+        view_w = int(len(layers) * STK.WIDTH * size)
+        self.text_at(f"what the model sees ({' + '.join(['grey', 'depth'][:len(layers)])}, 144x96)", x0, y, 12, self.dim)
+        for i, (texture, layer) in enumerate(zip(self.view_tex, layers)):
+            rl.UpdateTexture(texture, rl.ffi.from_buffer(np.ascontiguousarray(layer)))
+            at = rl.ffi.new("Vector2 *", [x0 + i * STK.WIDTH, y + 16])[0]
+            rl.DrawTextureEx(texture, at, 0.0, size, rl.WHITE)
         # image features: one row per stacked frame, oldest on top
         lx, ly = x0, y + 16 + 144 + 10
         self.text_at(f"image features ({d['latents'].shape[0]} frames x {d['latents'].shape[1]})", lx, ly, 12, self.dim)
-        cell = 216 // d["latents"].shape[1]
+        cell = view_w // d["latents"].shape[1]
         for r, row in enumerate(d["latents"]):
             for c, v in enumerate(row):
                 t = float(np.clip(v / 3.0, -1, 1))
@@ -103,7 +110,7 @@ class Window:
                 rl.DrawRectangle(lx + c * cell, ly + 16 + r * 5, cell, 4, col)
 
         st = d["state"]
-        x = x0 + 216 + 2 * PAD
+        x = x0 + view_w + 2 * PAD
         col_w = (self.width - x - PAD) // 2
         rows = [
             ("forward speed", st[18], -1.2, 1.2, f"{st[18] * SPEED_SCALE:+5.1f} m/s"),
@@ -162,7 +169,8 @@ class Window:
 
     def close(self):
         self.rl.UnloadTexture(self.race_tex)
-        self.rl.UnloadTexture(self.view_tex)
+        for texture in self.view_tex:
+            self.rl.UnloadTexture(texture)
         self.rl.CloseWindow()
 
 
@@ -208,7 +216,7 @@ def main(args):
                     actions, _, value, memory = model.act(policy_obs, memory, deterministic=True)
                     actions = actions.numpy()
                     panel = {
-                        "view": obs["image"][0], "state": obs["state"][0],
+                        "view": obs["image"][0, :encoder.inputs], "state": obs["state"][0],
                         "latents": stack.get().reshape(num_frames, encoder.zdim),
                         "num_karts": args.num_karts, "value": float(value[0]),
                         "probs": [h.probs[0, 0].numpy() for h in dist.dist], "action": actions[0],

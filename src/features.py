@@ -179,6 +179,14 @@ def to_gray(rgb: np.ndarray) -> np.ndarray:
     return np.rint(rgb.astype(np.float32) @ _GRAY_WEIGHTS).astype(np.uint8)
 
 
+def depth_to_byte(depth: np.ndarray) -> np.ndarray:
+    """The game's depth picture (1 = sky) as uint8: black = far away, white = right in front.
+
+    Nearly all of the game's values lie between 0.9 and 1; the root spreads them out.
+    """
+    return np.clip(255 * np.sqrt(np.clip(1 - np.asarray(depth, np.float32), 0, 1) / 0.45), 0, 255).astype(np.uint8)
+
+
 def lap_progress(overall_distance: float, finish_time: float, laps: int, track_length: float) -> float:
     """Race completion in [0, 1] from the monotonic overall distance.
 

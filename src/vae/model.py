@@ -14,7 +14,7 @@ _LATENT_GRID = (_CHANNELS[-1], FRAME_HEIGHT // 16, FRAME_WIDTH // 16)  # 256 x 6
 
 
 def preprocess(frames: torch.Tensor) -> torch.Tensor:
-    """uint8 (B, H, W) or (B, 1, H, W) frames -> float32 (B, 1, H, W) in [0, 1].
+    """uint8 (B, H, W) or (B, C, H, W) frames -> float32 (B, C, H, W) in [0, 1].
 
     The only pixel-scaling path: the VAE trainer and the RL code both call this.
     """

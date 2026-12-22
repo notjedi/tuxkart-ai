@@ -22,7 +22,7 @@ class FakeVecEnv:
         return self._obs(0)
 
     def _obs(self, k):
-        return {"image": np.full((2, 96, 144), k, np.uint8), "state": np.full((2, STATE_DIM), k, np.float32)}
+        return {"image": np.full((2, 2, 96, 144), k, np.uint8), "state": np.full((2, STATE_DIM), k, np.float32)}
 
     def step(self, actions):
         self.t += 1
@@ -31,7 +31,7 @@ class FakeVecEnv:
         if done:
             for info in infos:
                 info["terminal_observation"] = {
-                    "image": np.full((96, 144), 200, np.uint8),
+                    "image": np.full((2, 96, 144), 200, np.uint8),
                     "state": np.zeros(STATE_DIM, np.float32),
                 }
         return self._obs(0 if done else self.t), np.ones(2, np.float32), np.array([done, done]), infos
@@ -48,11 +48,23 @@ def test_collector_bootstraps_only_truncated_and_resets_stack():  # both envs do
     assert buf.dones[2].all() and buf.terminals[2].tolist() == [False, True]
     assert buf.next_values[2, 0] != pytest.approx(buf.values[3, 0])  # bootstrapped from terminal obs
     np.testing.assert_allclose(buf.next_values[:2], buf.values[1:3], rtol=1e-6)
-    z0 = enc.encode(np.zeros((1, 96, 144), np.uint8))[0]
+    z0 = enc.encode(np.zeros((1, 2, 96, 144), np.uint8))[0]
     np.testing.assert_allclose(buf.obs[3, 0, : 5 * 64], np.tile(z0, 5), rtol=1e-5, atol=1e-6)
     assert len(stats) == 4
     assert {s["reason"] for s in stats} == {"time_limit", "unknown"}
     assert all(s["return"] == 3.0 and s["length"] == 3 for s in stats)
+
+
+@pytest.mark.parametrize("inputs", [1, 2])
+def test_encoder_reads_only_the_layers_it_was_trained_on(inputs):
+    from src.road import RoadEncoder
+
+    torch.manual_seed(0)
+    enc = ObsEncoder(RoadEncoder(inputs), torch.device("cpu"))
+    images = np.random.default_rng(0).integers(0, 256, (1, 2, 96, 144), np.uint8)
+    other_depth = images.copy()
+    other_depth[:, 1] = 0
+    assert np.allclose(enc.encode(images), enc.encode(other_depth)) == (inputs == 1)
 
 
 def test_obs_encoder_matches_vae_mu():

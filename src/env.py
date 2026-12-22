@@ -13,8 +13,8 @@ import pystk
 from gym.spaces import Box, Dict, MultiDiscrete
 
 from src.features import (
-    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, HitDetector, PathDistance, action_to_controls, encode_state,
-    lap_progress, local_velocity, progress_term, to_gray,
+    ACCELERATE, ACTION_SPACE, NEUTRAL_ACTION, STATE_DIM, HitDetector, PathDistance, action_to_controls, depth_to_byte,
+    encode_state, lap_progress, local_velocity, progress_term, to_gray,
 )
 from src.geometry import TrackGeometry
 
@@ -57,7 +57,7 @@ class STKAgent:
         self.fixed_race = is_fixed_race(self.race_args)
         self.stick_episodes = max(1, int(stick_episodes))
         self._restarts_left = 0
-        self.frame_shape = (graphics.screen_height, graphics.screen_width)
+        self.frame_shape = (2, graphics.screen_height, graphics.screen_width)  # grey picture, depth
         self.race = None
         self.config = None
         self.state = pystk.WorldState()
@@ -96,7 +96,8 @@ class STKAgent:
             self.race.step(self.action)
         self.state.update()
         self._track_distances()
-        self.image = to_gray(np.asarray(self.race.render_data[0].image))
+        view = self.race.render_data[0]
+        self.image = np.stack([to_gray(np.asarray(view.image)), depth_to_byte(view.depth)])
 
     def _track_distances(self):
         karts = self.state.karts
@@ -166,6 +167,18 @@ class STKAgent:
         where = where + [0, 0.5, 0]
         yaw = np.arctan2(ahead[0], ahead[2])
         self.state.set_kart_location(kart_id, where.tolist(), [0.0, float(np.sin(yaw / 2)), 0.0, float(np.cos(yaw / 2))], 10.0)
+
+    def move_anywhere(self, rng):
+        """This kart at a random point of the lap, facing along the track, with the rivals around it."""
+        me, distance = self.state.players[0].kart.id, rng.uniform(0, self.track_length)
+        self._place(me, distance, rng.uniform(-0.9, 0.9))
+        for kart in self.state.karts:
+            if kart.id != me:
+                self._place(kart.id, distance + rng.choice([-1, 1]) * rng.uniform(4, 30), rng.uniform(-0.8, 0.8))
+        self.state.update()
+        self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length, self._me())
+        for _ in range(5):
+            self._advance()
 
     def _move_to_item(self):
         """This kart 5-10 m before an item, two rivals just past it, the others behind."""

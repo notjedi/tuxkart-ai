@@ -1,9 +1,9 @@
 """Collect labelled frames on the training tracks and train the road encoder.
 
 Usage:
-    python train_road.py --collect                             # data/road/<track>_<fwd|rev>.npz
+    python train_road.py --collect                             # data/road-depth/<track>_<fwd|rev>.npz
     python train_road.py --val_tracks hacienda zengarden ...   # check: how well does it read unseen tracks?
-    python train_road.py --out models/road.pth                 # final: train on all 18 tracks
+    python train_road.py --out models/road-depth.pth                 # final: train on all 18 tracks
 """
 import argparse
 import json
@@ -51,7 +51,7 @@ def load(data_dir: Path, tracks: list) -> tuple:
 def predict(model, frames: np.ndarray, device, batch: int = 512) -> np.ndarray:
     model.eval()
     return np.concatenate([
-        model(torch.from_numpy(frames[i : i + batch]).to(device).float().unsqueeze(1) / 255).cpu().numpy()
+        model(torch.from_numpy(frames[i : i + batch]).to(device).float() / 255).cpu().numpy()
         for i in range(0, len(frames), batch)
     ])
 
@@ -72,7 +72,7 @@ def train(args):
     rng = np.random.default_rng(args.seed)
     frames, labels, _ = load(args.data_dir, [t for t in STK.TRAIN_TRACKS if t not in args.val_tracks])
     val = load(args.data_dir, args.val_tracks) if args.val_tracks else None
-    model = RoadEncoder().to(device)
+    model = RoadEncoder(inputs=frames.shape[1]).to(device)
     opt = torch.optim.AdamW(model.parameters(), args.lr, weight_decay=args.weight_decay)
     steps = args.epochs * (len(frames) // args.batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, args.lr, total_steps=steps)
@@ -84,7 +84,7 @@ def train(args):
         batches = len(frames) // args.batch_size
         for k in range(batches):
             idx = np.sort(order[k * args.batch_size : (k + 1) * args.batch_size])
-            x, y = augment(torch.from_numpy(frames[idx]).to(device).float().unsqueeze(1) / 255,
+            x, y = augment(torch.from_numpy(frames[idx]).to(device).float() / 255,
                            torch.from_numpy(labels[idx]).to(device))
             loss = road_loss(model(x), y)
             opt.zero_grad(set_to_none=True)
@@ -103,7 +103,7 @@ def train(args):
             print(t, scores(predict(model, val[0][m], device), val[1][m]))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
-        "kind": "road", "model": model.cpu().state_dict(), "history": history, "commit": git_commit(),
+        "kind": "road", "inputs": model.inputs, "model": model.cpu().state_dict(), "history": history, "commit": git_commit(),
         "train_tracks": [t for t in STK.TRAIN_TRACKS if t not in args.val_tracks], "val_tracks": args.val_tracks,
     }, args.out)
     print("saved", args.out)
@@ -112,7 +112,7 @@ def train(args):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--collect", action="store_true")
-    p.add_argument("--data_dir", type=Path, default=ROOT / "data" / "road")
+    p.add_argument("--data_dir", type=Path, default=ROOT / "data" / "road-depth")
     p.add_argument("--frames", type=int, default=3400, help="per track and direction")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--val_tracks", nargs="*", default=[], choices=STK.TRAIN_TRACKS, help="left out of training")

@@ -108,43 +108,61 @@ class RoadDriver:
         return np.array([drive, steer, 0, 0, 0])
 
 
+DRIVE = 60  # decisions (~5 s) before the next random start, so no part of a lap is out of reach
+
+
 def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_prob: float = 0.35) -> dict:
-    """Race `track` with the RoadDriver until `num_frames` labelled frames are sampled."""
+    """Labelled frames from short drives that start anywhere on the lap.
+
+    The game's own AI drives the first half (the normal view of the road), the RoadDriver the second
+    (bends, edges and bad angles, which the AI hardly ever shows).
+    """
     if track in STK.HELD_OUT:
         raise ValueError(f"{track} is a held-out track: no model may see it before evaluation")
     from src.env import SkipFrame, STKAgent, STKEnv
 
     rng = np.random.default_rng([seed, zlib.crc32(track.encode()), int(reverse)])
     np.random.seed(int(rng.integers(2**31)))
-    kart = str(rng.choice(STK.KARTS))
-    agent = STKAgent(STK.get_graphic_config("ld"), dict(track=track, kart=kart, reverse=reverse, num_karts=5))
+    agent = STKAgent(STK.get_graphic_config("ld"), dict(track=track, kart="tux", reverse=reverse, num_karts=5))
     env = SkipFrame(STKEnv(agent), 2)
-    frames = np.zeros((num_frames, STK.HEIGHT, STK.WIDTH), np.uint8)
+    frames = np.zeros((num_frames, *agent.frame_shape), np.uint8)
+    along = np.zeros(num_frames, np.float32)
     labels, episodes = np.zeros((num_frames, NUM_LABELS), np.float32), np.zeros(num_frames, np.int32)
+    by_game = np.arange(num_frames) < num_frames // 2
     count = episode = 0
     try:
         while count < num_frames:
+            game = bool(by_game[count])
+            if game or episode % 8 == 0 or not agent.fixed_race:  # else restart in place, which is faster
+                agent.race_args.update(ai_controlled=game, kart=str(rng.choice(STK.KARTS)))
+                agent._stop_race()
+            agent.fixed_race = not game
             env.reset()
+            agent.move_anywhere(rng)
             road = RoadPath(np.asarray(agent.track.path_nodes), np.asarray(agent.track.path_width), reverse)
-            driver, best, since = RoadDriver(rng), -np.inf, 0
-            info = agent.get_info()
-            while count < num_frames:
-                kart_state = agent.state.players[0].kart
-                action = driver.act(road, kart_state.location, kart_state.front, info["speed"])
+            driver, info = RoadDriver(rng), agent.get_info()
+            best, since, off = info["overall_distance"], 0, 0
+            for _ in range(DRIVE):
+                kart = agent.state.players[0].kart
+                action = None if game else driver.act(road, kart.location, kart.front, info["speed"])
                 frame, _, done, info = env.step(action)
                 since = 0 if info["overall_distance"] > best + 1 else since + 1
                 best = max(best, info["overall_distance"])
-                if done or since > 60 or abs(info["offset"]) > 4 * info["half_width"] + 10:
+                off = 0 if info["on_track"] else off + 1
+                lost = abs(info["offset"]) > 4 * info["half_width"] + 10
+                if done or lost or max(since, off) > 40 or count == num_frames or by_game[count] != game:
                     break
                 if rng.random() < sample_prob:
-                    kart_state = agent.state.players[0].kart
+                    kart = agent.state.players[0].kart
                     frames[count], episodes[count] = frame, episode
-                    labels[count] = road.labels(kart_state.location, kart_state.front)
+                    labels[count] = road.labels(kart.location, kart.front)
+                    along[count] = info["overall_distance"] / agent.track_length % 1
                     count += 1
             episode += 1
     finally:
         env.close()
-    return {"frames": frames, "labels": labels, "episodes": episodes, "track": track, "reverse": reverse}
+    return {"frames": frames, "labels": labels, "episodes": episodes, "track": track, "reverse": reverse,
+            "along": along, "driver": np.where(by_game, "game", "script")}
 
 
 def mirror_labels(labels: torch.Tensor) -> torch.Tensor:
@@ -156,16 +174,19 @@ def mirror_labels(labels: torch.Tensor) -> torch.Tensor:
 
 def augment(frames: torch.Tensor, labels: torch.Tensor) -> tuple:
     """Mirror half the frames; vary brightness, contrast, gamma, noise and cover patches, so the
-    encoder learns the shape of the road and not the look of 18 tracks. `frames` is (B, 1, H, W) in [0, 1]."""
+    encoder learns the shape of the road and not the look of 18 tracks. `frames` is (B, 1 or 2, H, W) in
+    [0, 1]: grey, then depth, which is a measurement and only gets mirrored, noisy and covered."""
     b, _, h, w = frames.shape
     r = lambda lo, hi: torch.rand(b, 1, 1, 1, device=frames.device) * (hi - lo) + lo
     flip = torch.rand(b, device=frames.device) < 0.5
     frames = torch.where(flip[:, None, None, None], frames.flip(-1), frames)
     labels = torch.where(flip[:, None], mirror_labels(labels), labels)
-    x = frames.clamp(1e-3, 1) ** torch.exp(r(-0.6, 0.6))
+    grey, depth = frames[:, :1], frames[:, 1:]
+    x = grey.clamp(1e-3, 1) ** torch.exp(r(-0.6, 0.6))
     x = (x - 0.5) * r(0.5, 1.5) + 0.5 + r(-0.25, 0.25)
     x = torch.where(r(0, 1) < 0.15, 1 - x, x)  # dark road on light ground and the other way round
     x = x + torch.randn_like(x) * r(0, 0.06)
+    x = torch.cat([x, depth + torch.randn_like(depth) * 0.01], 1)
     ys, xs = torch.arange(h, device=x.device)[None, None, :, None], torch.arange(w, device=x.device)[None, None, None]
     top, left = r(0, h), r(0, w)
     patch = (ys >= top) & (ys < top + r(5, 35)) & (xs >= left) & (xs < left + r(5, 45)) & (r(0, 1) < 0.5)
@@ -173,13 +194,16 @@ def augment(frames: torch.Tensor, labels: torch.Tensor) -> tuple:
 
 
 class RoadEncoder(nn.Module):
-    """Small CNN: grey frame -> 64 features -> road labels. The policy gets both (`encode`)."""
+    """Small CNN: grey frame (and depth) -> 64 features -> road labels. The policy gets both (`encode`).
 
-    def __init__(self, features: int = 64, channels=(32, 64, 96, 128, 128)):
+    :param inputs: 1 = grey, 2 = grey and depth
+    """
+
+    def __init__(self, inputs: int = 1, features: int = 64, channels=(32, 64, 96, 128, 128)):
         super().__init__()
-        self.features = features
+        self.inputs, self.features = inputs, features
         self.zdim = features + NUM_LABELS
-        layers, c_in = [], 1
+        layers, c_in = [], inputs
         for i, c in enumerate(channels):
             layers += [nn.Conv2d(c_in, c, 5 if i == 0 else 3, 2 if i < 4 else 1, 2 if i == 0 else 1, bias=False),
                        nn.BatchNorm2d(c), nn.ReLU()]
@@ -198,4 +222,7 @@ class RoadEncoder(nn.Module):
 
 
 def road_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    return nn.functional.smooth_l1_loss(pred, target, beta=0.2)
+    """Sharp turns count three times: they are rare in the data and where karts leave the road."""
+    loss = nn.functional.smooth_l1_loss(pred, target, beta=0.2, reduction="none").mean(1)
+    weight = 1 + 2 * (target[:, LABELS.index("right_20")].abs() > 0.4)
+    return (loss * weight).sum() / weight.sum()

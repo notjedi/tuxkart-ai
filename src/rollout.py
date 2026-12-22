@@ -13,17 +13,24 @@ from src.vae.model import SmallVAE, preprocess
 
 
 class ObsEncoder:
-    """Frozen image encoder (VAE or RoadEncoder): uint8 frames (B, 96, 144) -> latents (B, zdim) as numpy."""
+    """Frozen image encoder (VAE or RoadEncoder): uint8 frames -> latents (B, zdim) as numpy.
+
+    Frames are (B, 2, 96, 144), grey and depth; an encoder gets the first `inputs` layers, the ones it
+    was trained on. Plain (B, 96, 144) grey frames work too.
+    """
 
     def __init__(self, vae: SmallVAE, device):
         self.device = torch.device(device)
         self.vae = vae.to(self.device).eval()
         self.zdim = vae.zdim
+        self.inputs = getattr(vae, "inputs", 1)
         for p in self.vae.parameters():
             p.requires_grad_(False)
 
     @torch.no_grad()
     def encode(self, images: np.ndarray) -> np.ndarray:
+        if images.ndim == 4:
+            images = images[:, : self.inputs]
         x = preprocess(torch.from_numpy(np.ascontiguousarray(images)).to(self.device))
         return self.vae.encode(x)[0].float().cpu().numpy()
 

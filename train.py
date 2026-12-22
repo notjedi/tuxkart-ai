@@ -126,7 +126,7 @@ def load_encoder(path: Path, device):
     """Road encoder or VAE, whichever the checkpoint holds."""
     ckpt = load_checkpoint(path, device)
     if ckpt.get("kind") == "road":
-        model = RoadEncoder()
+        model = RoadEncoder(ckpt.get("inputs", 1))  # encoders from before depth read grey only
         model.load_state_dict(ckpt["model"])
         return model
     vae = SmallVAE(ckpt["zdim"])

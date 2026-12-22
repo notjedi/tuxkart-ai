@@ -22,6 +22,10 @@ what a player knows (26) ──────────────────�
   go?" from one frame: road points 5 to 40 m ahead, offset, heading, width, on the road or not.
   Track geometry labels its training frames and is never an input. It hands the policy its 15 answers
   and 64 features. Trained on 122k frames from the 18 training tracks in both directions, then frozen.
+  V1.2 and V1.3 read the grey picture (`models/road.pth`). The newer encoder also reads the game's
+  depth picture (`models/road-depth.pth`); no policy has been trained on it yet.
+- **Its training frames** come from 5 s drives that start anywhere on a lap: half driven by the game's
+  AI (the normal view), half by a script that wanders and swerves (bends, edges, bad angles).
 - **Policy** (`src/model.py`): actor and critic each have a short memory (GRU), wiped at every new
   episode. PPO trains it on sequences of 16 decisions.
 - **PPO** (`src/ppo.py`): GAE (0.995 / 0.95), clip 0.2, 4 epochs, minibatch 512, entropy 0.01.
@@ -29,9 +33,12 @@ what a player knows (26) ──────────────────�
 - **Speed** (M1 Pro): the encoder runs on MPS and the policy on CPU. Fixed-track resets use
   `race.restart()` (about 3 ms instead of about 600 ms).
 
-On 4 tracks left out of its training, the encoder tells which side the road bends to 89% of the
-time (the V1 VAE with a trained readout: 73%). A fixed steering rule on its output alone finished
-laps on 2 of those 4 tracks.
+How often each encoder tells which side a sharp turn goes to, on the two held-out tracks:
+
+| Encoder | Right side | Error 20 m ahead, in turns |
+|---|---|---|
+| grey (V1.2, V1.3) | 86% | 6.7 m |
+| grey + depth | 94% | 4.5 m |
 
 ### Inputs
 
@@ -115,7 +122,7 @@ raylib (demo only).
 
 ```bash
 python train_road.py --collect                        # label frames on the training tracks
-python train_road.py --epochs 12 --out models/road.pth
+python train_road.py --epochs 12 --out models/road-depth.pth
 python train.py --run_name v1.3 --pin_tracks --num_envs 18 --item_starts 0.6 --reverse random --stick_episodes 10 --total_steps 8000000
 python eval.py --model_path runs/v1.3/ppo-best.pth --laps 5 --held_out_laps 10 --video
 python compare.py runs/v1.3 runs/other                # side by side, per track
@@ -138,12 +145,15 @@ V1 checkpoints need the V1 code (`8f4fb5f`).
       sample from the dist but totally random steps and have the model recover from that - so as to see
       how the model recovers from that state?
 - [ ] V2: fine-tune the road encoder together with the policy
-- [ ] V2: try pystk's other frames (depth, instance / semantic) as inputs
+- [ ] train the policy on the grey + depth encoder
+- [ ] V2: try pystk's instance / semantic frames as inputs
 
 ## Observations:
 
 * Half Precision doesn't work
 * Training on RGB image absolutely does nothing
+* Depth helps the road encoder most: on 4 tracks left out of training it got 90% of sharp turns right,
+  against 84% for grey, 79% for colour and 85% for grey at twice the size
 * A frozen VAE + MLP learns one track fast (laps finished after ~300k decisions) but plateaus across
   many tracks
 * Off-track counting must be consecutive: a running total ends every episode at the first few corner

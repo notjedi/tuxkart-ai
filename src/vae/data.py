@@ -53,7 +53,7 @@ def collect_worker(
                     hold -= 1
                 obs, _, done, _ = env.step(action)
                 if rng.random() < sample_prob:
-                    frames[count] = obs["image"]
+                    frames[count] = obs["image"][0]  # grey
                     count += 1
             print(f"worker {worker_id}: {count}/{num_frames} frames ({time.time() - start:.0f}s)", flush=True)
     finally:

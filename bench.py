@@ -28,7 +28,7 @@ def bench_env(quality: str, num_envs: int, decisions: int, frames_dir: Path = No
         if frames_dir is not None:
             from PIL import Image
 
-            Image.fromarray(obs["image"][0]).save(frames_dir / f"frame_{quality}.png")
+            Image.fromarray(obs["image"][0, 0]).save(frames_dir / f"frame_{quality}.png")
         rng = np.random.default_rng(0)
         start = time.perf_counter()
         for _ in range(decisions):

@@ -7,7 +7,7 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from src.env import SkipFrame, StateObservation, STKAgent, STKEnv, STKReward
-from src.features import ACTION_SPACE, STATE_DIM, to_gray
+from src.features import ACTION_SPACE, STATE_DIM, depth_to_byte, to_gray
 from src.frame_stack import FrameStack
 from src.rollout import _episode_stats
 from src.utils import STK, make_env
@@ -72,12 +72,12 @@ def evaluate(venv, encoder, model, num_frames: int, device, laps: int, determini
 
 
 class ColourAgent(STKAgent):
-    """Renders `scale` times larger in colour; hands the policy the usual small grey frame."""
+    """Renders `scale` times larger in colour; hands the policy the usual small frame."""
 
     def __init__(self, graphics, race_args, env_id=0, scale=4):
         super().__init__(graphics, race_args, env_id)
         self.scale = scale
-        self.frame_shape = (STK.HEIGHT, STK.WIDTH)
+        self.frame_shape = (2, STK.HEIGHT, STK.WIDTH)
         self.image = np.zeros(self.frame_shape, np.uint8)
         self.frames = []
 
@@ -90,10 +90,12 @@ class ColourAgent(STKAgent):
             self.race.step(self.action)
         self.state.update()
         self._track_distances()
-        rgb = np.asarray(self.race.render_data[0].image)
+        view = self.race.render_data[0]
+        rgb = np.asarray(view.image)
         s, h, w = self.scale, STK.HEIGHT, STK.WIDTH
         small = rgb.reshape(h, s, w, s, 3).mean(axis=(1, 3))
-        self.image = to_gray(np.rint(small).astype(np.uint8))
+        depth = np.asarray(view.depth)[s // 2::s, s // 2::s]
+        self.image = np.stack([to_gray(np.rint(small).astype(np.uint8)), depth_to_byte(depth)])
         self.frames.append(rgb.copy())
 
 

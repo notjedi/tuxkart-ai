@@ -28,7 +28,7 @@ def _release_pystk():
 def test_reset_returns_dict_obs():
     env = make_env(0, "ld", ARGS)()
     obs = env.reset()
-    assert obs["image"].shape == (96, 144) and obs["image"].dtype == np.uint8
+    assert obs["image"].shape == (2, 96, 144) and obs["image"].dtype == np.uint8
     assert obs["state"].shape == (STATE_DIM,)
     env.close()
 
@@ -90,8 +90,8 @@ def test_vec_env_truncates_and_auto_resets():
         obs, _, dones, infos = venv.step(np.tile(GO, (2, 1)))
     assert dones.all()
     assert all(i["truncated"] and not i["terminal"] for i in infos)
-    assert infos[0]["terminal_observation"]["image"].shape == (96, 144)
-    assert obs["image"].shape == (2, 96, 144)
+    assert infos[0]["terminal_observation"]["image"].shape == (2, 96, 144)
+    assert obs["image"].shape == (2, 2, 96, 144)
     venv.close()
 
 
