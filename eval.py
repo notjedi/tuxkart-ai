@@ -11,12 +11,10 @@ import torch
 from compare import table
 from src.device import load_checkpoint, resolve_device
 from src.evaluate import check_layout, evaluate, make_eval_venv, record_laps
-from src.features import STATE_DIM
-from src.model import ActorCritic
 from src.rollout import ObsEncoder
 from src.runlog import append_rows
 from src.utils import STK
-from train import _reverse, check_vae_match, load_vae
+from train import _reverse, check_vae_match, load_encoder, load_policy
 
 ROOT = Path(__file__).absolute().parent
 
@@ -24,7 +22,8 @@ ROOT = Path(__file__).absolute().parent
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--model_path", type=Path, required=True)
-    p.add_argument("--vae_path", type=Path, default=ROOT / "models" / "vae-best.pth")
+    p.add_argument("--encoder_path", "--vae_path", dest="vae_path", type=Path, default=None,
+                   help="default: the encoder the policy was trained with")
     p.add_argument("--track", type=str, nargs="+", choices=STK.TRACKS, default=STK.TRACKS)
     p.add_argument("--kart", type=str, choices=STK.KARTS, default="tux")
     p.add_argument("--reverse", type=_reverse, default=False, help="true, false or random")
@@ -43,13 +42,13 @@ def parse_args(argv=None):
 
 def main(args):
     vae_device, cpu = resolve_device(args.device), torch.device("cpu")
-    encoder = ObsEncoder(load_vae(args.vae_path, vae_device), vae_device)
     ckpt = load_checkpoint(args.model_path, cpu)
-    check_vae_match(ckpt, args.vae_path)
+    encoder_path = args.vae_path or Path(ckpt["config"]["vae_path"])
+    check_vae_match(ckpt, encoder_path)
+    encoder = ObsEncoder(load_encoder(encoder_path, vae_device), vae_device)
     check_layout(ckpt)
     num_frames = ckpt["config"]["num_frames"]
-    model = ActorCritic(num_frames * encoder.zdim + STATE_DIM)
-    model.load_state_dict(ckpt["model"])
+    model = load_policy(ckpt, encoder.zdim)
     out_dir = args.out_dir or args.model_path.parent
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "final.jsonl"

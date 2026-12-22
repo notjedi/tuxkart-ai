@@ -1,4 +1,4 @@
-"""Train the PPO agent on SuperTuxKart with a frozen SmallVAE image encoder.
+"""Train the PPO agent on SuperTuxKart with a frozen image encoder (RoadEncoder, or the older SmallVAE).
 
 Usage: .venv/bin/python train.py --run_name my-run --pin_tracks --num_envs 18 [--total_steps 8000000] [--resume]
 Everything the run produces goes in runs/<run_name>/ (see src/runlog.py).
@@ -16,15 +16,15 @@ from torch.utils.tensorboard import SummaryWriter
 from src.device import load_checkpoint, resolve_device
 from src.evaluate import check_layout, evaluate, make_eval_venv, record_laps
 from src.features import ACTION_SPACE, STATE_DIM
-from src.model import ActorCritic
+from src.model import build_policy
 from src.ppo import PPOConfig, RolloutBuffer, ppo_update
+from src.road import RoadEncoder
 from src.rollout import ObsEncoder, RolloutCollector
 from src.runlog import RunLog
 from src.utils import STK, make_env
 from src.vae.model import SmallVAE
 
 ROOT = Path(__file__).absolute().parent
-NUM_FRAMES = 5
 # training tracks, easy to hard, that pick the best checkpoint; held-out tracks are only reported
 EVAL_TRAIN_TRACKS = ["lighthouse", "hacienda", "abyss", "black_forest", "snowtuxpeak", "zengarden"]
 
@@ -62,7 +62,11 @@ def parse_args(argv=None):
     p.add_argument("--epochs", type=int, default=defaults.epochs)
     p.add_argument("--minibatch_size", type=int, default=defaults.minibatch_size)
     # models and devices
-    p.add_argument("--vae_path", type=Path, default=ROOT / "models" / "vae-best.pth")
+    p.add_argument("--encoder_path", "--vae_path", dest="vae_path", type=Path, default=ROOT / "models" / "road.pth",
+                   help="image encoder checkpoint: road encoder (train_road.py) or VAE (train_vae.py)")
+    p.add_argument("--policy", choices=["gru", "mlp"], default="gru", help="gru has a short memory")
+    p.add_argument("--num_frames", type=int, default=2, help="encoded frames the policy sees at once")
+    p.add_argument("--chunk", type=int, default=16, help="gru: decisions per training sequence")
     p.add_argument("--vae_device", type=str, default="auto", help="locked by bench.py: mps on Apple")
     p.add_argument("--policy_device", type=str, default="cpu", help="locked by bench.py: tiny MLP")
     # bookkeeping
@@ -73,7 +77,7 @@ def parse_args(argv=None):
     p.add_argument("--no_video", action="store_true", help="do not record held-out laps at each evaluation")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--init_from", type=Path, default=None,
-                   help="start a new run from another run's policy weights (same VAE required)")
+                   help="start a new run from another run's policy weights (same encoder required)")
     p.add_argument("--seed", type=int, default=1337)
     return p.parse_args(argv)
 
@@ -110,11 +114,24 @@ def init_model_from(model, ckpt_path: Path, vae_path: Path, device):
     model.load_state_dict(ckpt["model"])
 
 
-def load_vae(path: Path, device) -> SmallVAE:
+def load_encoder(path: Path, device):
+    """Road encoder or VAE, whichever the checkpoint holds."""
     ckpt = load_checkpoint(path, device)
+    if ckpt.get("kind") == "road":
+        model = RoadEncoder()
+        model.load_state_dict(ckpt["model"])
+        return model
     vae = SmallVAE(ckpt["zdim"])
     vae.load_state_dict(ckpt["model"])
     return vae
+
+
+def load_policy(ckpt: dict, zdim: int):
+    """Policy from a training checkpoint, on the cpu."""
+    config = ckpt["config"]
+    model = build_policy(config.get("policy", "mlp"), config["num_frames"] * zdim + STATE_DIM)
+    model.load_state_dict(ckpt["model"])
+    return model
 
 
 def checkpoint_score(laps: list) -> float:
@@ -141,12 +158,12 @@ def main(args):
     }
     cfg = PPOConfig(
         num_steps=args.num_steps, lr=args.lr, ent_coef=args.ent_coef, gamma=args.gamma,
-        epochs=args.epochs, minibatch_size=args.minibatch_size,
+        epochs=args.epochs, minibatch_size=args.minibatch_size, chunk=args.chunk if args.policy == "gru" else 1,
     )
 
-    encoder = ObsEncoder(load_vae(args.vae_path, vae_device), vae_device)
-    obs_dim = NUM_FRAMES * encoder.zdim + STATE_DIM
-    model = ActorCritic(obs_dim).to(policy_device)
+    encoder = ObsEncoder(load_encoder(args.vae_path, vae_device), vae_device)
+    obs_dim = args.num_frames * encoder.zdim + STATE_DIM
+    model = build_policy(args.policy, obs_dim).to(policy_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=cfg.adam_eps)
 
     vae_sha256 = vae_fingerprint(args.vae_path)
@@ -172,7 +189,7 @@ def main(args):
             {
                 "model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": update,
                 "global_step": global_step, "best_score": best_score,
-                "config": {**config, "zdim": encoder.zdim, "num_frames": NUM_FRAMES, "vae_sha256": vae_sha256,
+                "config": {**config, "zdim": encoder.zdim, "vae_sha256": vae_sha256,
                            "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)},
             },
             path,
@@ -182,10 +199,10 @@ def main(args):
         nonlocal eval_venv
         if eval_venv is None:
             eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, race_args, args.quality, args.max_steps)
-        laps = evaluate(eval_venv, encoder, model, NUM_FRAMES, policy_device, args.eval_laps)
+        laps = evaluate(eval_venv, encoder, model, args.num_frames, policy_device, args.eval_laps)
         log.evals(laps, global_step)
         if not args.no_video:
-            record_laps(STK.HELD_OUT, race_args, encoder, model, NUM_FRAMES, policy_device,
+            record_laps(STK.HELD_OUT, race_args, encoder, model, args.num_frames, policy_device,
                         run_dir / "videos", f"step{global_step:09d}", max_steps=args.max_steps)
         for split in ("held_out", "train"):
             rows = [lap for lap in laps if lap["split"] == split]
@@ -203,9 +220,9 @@ def main(args):
     )
     eval_venv = None
     try:
-        collector = RolloutCollector(venv, encoder, model, NUM_FRAMES, policy_device)
+        collector = RolloutCollector(venv, encoder, model, args.num_frames, policy_device)
         collector.reset()
-        buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim)
+        buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim, state_size=model.state_size)
         while global_step < args.total_steps:
             start = time.perf_counter()
             episodes = collector.collect(buffer)

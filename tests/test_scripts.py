@@ -4,7 +4,8 @@ import torch
 from PIL import Image
 
 from src.features import ACTION_SPACE, STATE_DIM
-from src.model import ActorCritic
+from src.model import build_policy
+from src.road import RoadEncoder
 from src.runlog import read_rows
 from src.vae.model import SmallVAE
 
@@ -28,12 +29,18 @@ def test_inspect_vae_writes_two_row_png(tmp_path):
 
 
 @pytest.mark.slow
-def test_eval_runs_an_episode(tmp_path, capsys):
+@pytest.mark.parametrize("policy", ["mlp", "gru"])
+def test_eval_runs_an_episode(tmp_path, capsys, policy):
     import eval as eval_script
 
-    _save_vae(tmp_path / "vae.pth")
-    torch.save({"model": ActorCritic(5 * 64 + STATE_DIM).state_dict(), "global_step": 7,
-                "config": {"zdim": 64, "num_frames": 5, "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)}},
+    if policy == "mlp":
+        _save_vae(tmp_path / "vae.pth")
+        zdim = 64
+    else:
+        torch.save({"kind": "road", "model": RoadEncoder().state_dict()}, tmp_path / "vae.pth")
+        zdim = RoadEncoder().zdim
+    torch.save({"model": build_policy(policy, 2 * zdim + STATE_DIM).state_dict(), "global_step": 7,
+                "config": {"policy": policy, "num_frames": 2, "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)}},
                tmp_path / "ppo.pth")
     eval_script.main(eval_script.parse_args(
         ["--model_path", str(tmp_path / "ppo.pth"), "--vae_path", str(tmp_path / "vae.pth"),

@@ -28,6 +28,7 @@ class PPOConfig:
     ent_coef: float = 0.01
     max_grad_norm: float = 0.5
     norm_adv: bool = True
+    chunk: int = 1  # steps per training sequence; > 1 for policies with memory
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -55,7 +56,8 @@ def compute_gae(rewards, values, next_values, terminals, dones, gamma: float, la
 class RolloutBuffer:
     """Fixed-length (T, N) rollout storage."""
 
-    def __init__(self, num_steps: int, num_envs: int, obs_dim: int, action_dims: int = len(ACTION_SHAPE)):
+    def __init__(self, num_steps: int, num_envs: int, obs_dim: int, action_dims: int = len(ACTION_SHAPE),
+                 state_size: int = 0):
         shape = (num_steps, num_envs)
         self.obs = np.zeros(shape + (obs_dim,), np.float32)
         self.actions = np.zeros(shape + (action_dims,), np.int64)
@@ -65,29 +67,37 @@ class RolloutBuffer:
         self.next_values = np.zeros(shape, np.float32)
         self.terminals = np.zeros(shape, bool)
         self.dones = np.zeros(shape, bool)
+        self.starts = np.zeros(shape, bool)  # first step of an episode
+        self.states = np.zeros(shape + (state_size,), np.float32)  # policy memory before each step
 
     def add(self, t: int, **fields):
         for name, value in fields.items():
             getattr(self, name)[t] = value
 
-    def minibatches(self, advantages, returns, batch_size: int, rng) -> Iterator[Dict[str, np.ndarray]]:
-        """Yield every (t, env) sample exactly once, shuffled, in batches of `batch_size`."""
-        flat = {
-            "obs": self.obs.reshape(-1, self.obs.shape[-1]),
-            "actions": self.actions.reshape(-1, self.actions.shape[-1]),
-            "log_probs": self.log_probs.reshape(-1),
-            "values": self.values.reshape(-1),
-            "advantages": np.asarray(advantages, np.float32).reshape(-1),
-            "returns": np.asarray(returns, np.float32).reshape(-1),
+    def minibatches(self, advantages, returns, batch_size: int, rng, chunk: int = 1) -> Iterator[Dict[str, np.ndarray]]:
+        """Yield every (t, env) sample exactly once, as shuffled sequences of `chunk` steps.
+
+        Arrays are (chunk, sequences, ...) with chunk * sequences = `batch_size`; `states` is the
+        policy memory at the start of each sequence.
+        """
+        num_steps, num_envs = self.log_probs.shape
+        if num_steps % chunk or batch_size % chunk:
+            raise ValueError(f"chunk {chunk} must divide num_steps {num_steps} and minibatch size {batch_size}")
+        fields = {
+            "obs": self.obs, "actions": self.actions, "log_probs": self.log_probs, "values": self.values,
+            "starts": self.starts, "advantages": np.asarray(advantages, np.float32),
+            "returns": np.asarray(returns, np.float32),
         }
-        order = rng.permutation(len(flat["log_probs"]))
-        for start in range(0, len(order), batch_size):
-            idx = order[start : start + batch_size]
-            yield {k: v[idx] for k, v in flat.items()}
+        order = rng.permutation(num_steps // chunk * num_envs)
+        for start in range(0, len(order), batch_size // chunk):
+            idx = order[start : start + batch_size // chunk]
+            first, env = idx // num_envs * chunk, idx % num_envs
+            steps = first[None] + np.arange(chunk)[:, None]
+            yield {**{k: v[steps, env] for k, v in fields.items()}, "states": self.states[first, env]}
 
 
 def ppo_loss(model: nn.Module, batch: Dict[str, torch.Tensor], cfg: PPOConfig) -> Tuple[torch.Tensor, Dict[str, float]]:
-    dist, values = model(batch["obs"])
+    dist, values = model.evaluate(batch["obs"], batch["states"], batch["starts"])
     log_probs = dist.log_prob(batch["actions"])
     log_ratio = log_probs - batch["log_probs"]
     ratio = log_ratio.exp()
@@ -122,7 +132,7 @@ def ppo_update(model, optimizer, buffer: RolloutBuffer, cfg: PPOConfig, device, 
     totals: Dict[str, float] = {}
     count = 0
     for _ in range(cfg.epochs):
-        for batch in buffer.minibatches(advantages, returns, cfg.minibatch_size, rng):
+        for batch in buffer.minibatches(advantages, returns, cfg.minibatch_size, rng, cfg.chunk):
             batch = {k: torch.from_numpy(v).to(device) for k, v in batch.items()}
             loss, stats = ppo_loss(model, batch, cfg)
             optimizer.zero_grad(set_to_none=True)

@@ -13,7 +13,7 @@ from src.vae.model import SmallVAE, preprocess
 
 
 class ObsEncoder:
-    """Frozen VAE: uint8 frames (B, 96, 144) -> latent means (B, zdim) as numpy."""
+    """Frozen image encoder (VAE or RoadEncoder): uint8 frames (B, 96, 144) -> latents (B, zdim) as numpy."""
 
     def __init__(self, vae: SmallVAE, device):
         self.device = torch.device(device)
@@ -65,6 +65,8 @@ class RolloutCollector:
         self.num_envs = venv.num_envs
         self.stack = FrameStack(self.num_envs, num_frames, encoder.zdim)
         self.state = None
+        self.memory = model.initial_state(self.num_envs)
+        self.starts = np.ones(self.num_envs, bool)
         self.ep_return = np.zeros(self.num_envs)
         self.ep_length = np.zeros(self.num_envs, int)
 
@@ -72,15 +74,17 @@ class RolloutCollector:
         obs = self.venv.reset()
         self.stack.reset_all(self.encoder.encode(obs["image"]))
         self.state = np.asarray(obs["state"], np.float32)
+        self.memory = self.model.initial_state(self.num_envs)
+        self.starts[:] = True
         self.ep_return[:] = 0
         self.ep_length[:] = 0
 
     def _policy_obs(self) -> np.ndarray:
         return np.concatenate([self.stack.get(), self.state], axis=1)
 
-    def _value(self, obs: np.ndarray) -> np.ndarray:
+    def _value(self, obs: np.ndarray, memory: torch.Tensor) -> np.ndarray:
         with torch.no_grad():
-            return self.model(torch.from_numpy(obs).to(self.device))[1].cpu().numpy()
+            return self.model.value(torch.from_numpy(obs).to(self.device), memory).cpu().numpy()
 
     def collect(self, buffer: RolloutBuffer) -> List[dict]:
         self.model.eval()
@@ -89,13 +93,15 @@ class RolloutCollector:
         finished = []
         for t in range(num_steps):
             obs = self._policy_obs()
-            actions, log_probs, values = self.model.act(torch.from_numpy(obs).to(self.device))
+            before, starts = self.memory, self.starts.copy()
+            actions, log_probs, values, self.memory = self.model.act(torch.from_numpy(obs).to(self.device), before)
             actions = actions.cpu().numpy()
             next_obs, rewards, dones, infos = self.venv.step(actions)
             terminals = np.array([bool(info.get("terminal", False)) for info in infos])
             buffer.add(
                 t, obs=obs, actions=actions, log_probs=log_probs.cpu().numpy(),
                 values=values.cpu().numpy(), rewards=rewards, dones=dones, terminals=terminals,
+                states=before.cpu().numpy(), starts=starts,
             )
             self.ep_return += rewards
             self.ep_length += 1
@@ -107,7 +113,7 @@ class RolloutCollector:
                     final = info["terminal_observation"]
                     z_final = self.encoder.encode(final["image"][None])[0]
                     final_obs = np.concatenate([self.stack.peek_with(i, z_final), final["state"]])
-                    boot[(t, i)] = self._value(final_obs[None].astype(np.float32))[0]
+                    boot[(t, i)] = self._value(final_obs[None].astype(np.float32), self.memory[i : i + 1])[0]
                 finished.append(_episode_stats(info, self.ep_return[i], self.ep_length[i]))
                 self.ep_return[i] = 0
                 self.ep_length[i] = 0
@@ -116,9 +122,11 @@ class RolloutCollector:
             for i in np.flatnonzero(dones):
                 self.stack.reset(i, latents[i])  # first frame of the new episode
             self.state = np.asarray(next_obs["state"], np.float32)
+            self.starts = np.asarray(dones, bool)
+            self.memory = self.memory * torch.from_numpy(~self.starts).to(self.device)[:, None]  # new episode, blank memory
 
         buffer.next_values[:-1] = buffer.values[1:]
-        buffer.next_values[-1] = self._value(self._policy_obs())
+        buffer.next_values[-1] = self._value(self._policy_obs(), self.memory)
         for (t, i), value in boot.items():
             buffer.next_values[t, i] = value
         return finished

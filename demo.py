@@ -1,7 +1,7 @@
 """Watch a trained agent race, live, in colour, at game speed.
 
 The game renders large and in colour. The policy still gets the frame it was trained on:
-shrunk to 144x96 and turned grey. Above the race: everything the model gets (its grey frame, VAE latents, race state). Below:
+shrunk to 144x96 and turned grey. Above the race: everything the model gets (its grey frame, image features, race state). Below:
 what it outputs (probability of each action, the one taken, and its value estimate).
 Every sim step is shown, so the window runs at the game's real rate (1 / step_size ~ 22 fps).
 
@@ -19,10 +19,9 @@ from src.device import load_checkpoint, resolve_device
 from src.evaluate import check_layout, make_colour_env
 from src.features import SPEED_CHANGE_SCALE, SPEED_SCALE, STATE_DIM
 from src.frame_stack import FrameStack
-from src.model import ActorCritic
 from src.rollout import ObsEncoder
 from src.utils import STK
-from train import check_vae_match, load_vae
+from train import check_vae_match, load_encoder, load_policy
 
 ROOT = Path(__file__).absolute().parent
 
@@ -93,9 +92,9 @@ class Window:
         self.text_at("frame the model sees (144x96 grey)", x0, y, 12, self.dim)
         rl.UpdateTexture(self.view_tex, rl.ffi.from_buffer(np.ascontiguousarray(d["view"])))
         rl.DrawTextureEx(self.view_tex, rl.ffi.new("Vector2 *", [x0, y + 16])[0], 0.0, 1.5, rl.WHITE)
-        # VAE latents: one row per stacked frame, oldest on top
+        # image features: one row per stacked frame, oldest on top
         lx, ly = x0, y + 16 + 144 + 10
-        self.text_at(f"VAE latents ({d['latents'].shape[0]} frames x {d['latents'].shape[1]})", lx, ly, 12, self.dim)
+        self.text_at(f"image features ({d['latents'].shape[0]} frames x {d['latents'].shape[1]})", lx, ly, 12, self.dim)
         cell = 216 // d["latents"].shape[1]
         for r, row in enumerate(d["latents"]):
             for c, v in enumerate(row):
@@ -170,7 +169,8 @@ class Window:
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--model_path", type=Path, required=True)
-    p.add_argument("--vae_path", type=Path, default=ROOT / "models" / "vae-best.pth")
+    p.add_argument("--encoder_path", "--vae_path", dest="vae_path", type=Path, default=None,
+                   help="default: the encoder the policy was trained with")
     p.add_argument("--track", type=str, choices=STK.TRACKS, default="lighthouse")
     p.add_argument("--num_karts", type=int, default=5)
     p.add_argument("--episodes", type=int, default=3)
@@ -181,13 +181,13 @@ def parse_args(argv=None):
 
 def main(args):
     vae_device = resolve_device("auto")
-    encoder = ObsEncoder(load_vae(args.vae_path, vae_device), vae_device)
     ckpt = load_checkpoint(args.model_path, torch.device("cpu"))
-    check_vae_match(ckpt, args.vae_path)
+    encoder_path = args.vae_path or Path(ckpt["config"]["vae_path"])
+    check_vae_match(ckpt, encoder_path)
+    encoder = ObsEncoder(load_encoder(encoder_path, vae_device), vae_device)
     check_layout(ckpt)
     num_frames = ckpt["config"]["num_frames"]
-    model = ActorCritic(num_frames * encoder.zdim + STATE_DIM)
-    model.load_state_dict(ckpt["model"])
+    model = load_policy(ckpt, encoder.zdim)
     model.eval()
 
     race_args = {"track": args.track, "kart": "tux", "reverse": False, "num_karts": args.num_karts}
@@ -199,16 +199,19 @@ def main(args):
                 obs = venv.reset()
                 stack = FrameStack(1, num_frames, encoder.zdim)
                 stack.reset_all(encoder.encode(obs["image"]))
+                memory = model.initial_state(1)
                 window.status = f"lap {episode + 1}/{args.episodes}"
                 while not window.closed():
                     policy_obs = np.concatenate([stack.get(), obs["state"].astype(np.float32)], axis=1)
-                    dist, value = model(torch.from_numpy(policy_obs))
-                    actions = dist.mode().numpy()
+                    policy_obs = torch.from_numpy(policy_obs)
+                    dist, _ = model.evaluate(policy_obs[None], memory, torch.zeros(1, 1, dtype=torch.bool))
+                    actions, _, value, memory = model.act(policy_obs, memory, deterministic=True)
+                    actions = actions.numpy()
                     panel = {
                         "view": obs["image"][0], "state": obs["state"][0],
                         "latents": stack.get().reshape(num_frames, encoder.zdim),
                         "num_karts": args.num_karts, "value": float(value[0]),
-                        "probs": [h.probs[0].numpy() for h in dist.dist], "action": actions[0],
+                        "probs": [h.probs[0, 0].numpy() for h in dist.dist], "action": actions[0],
                     }
                     obs, rewards, dones, infos = venv.step(actions)
                     panel["reward"] = float(rewards[0])

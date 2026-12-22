@@ -64,18 +64,28 @@ def test_obs_encoder_matches_vae_mu():
 
 
 @pytest.mark.slow
-def test_train_smoke_and_resume(tmp_path):  # Review Focus 5
+@pytest.mark.parametrize("kind", ["road_gru", "vae_mlp"])
+def test_train_smoke_resume_and_reload(tmp_path, kind):  # Review Focus 5
     import train
+    from src.road import RoadEncoder
 
-    torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64, "epoch": 0, "val_loss": 0.0}, tmp_path / "vae.pth")
+    if kind == "road_gru":
+        torch.save({"kind": "road", "model": RoadEncoder().state_dict()}, tmp_path / "enc.pth")
+    else:
+        torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "enc.pth")
     base = ["--num_envs", "2", "--num_steps", "16", "--total_steps", "32", "--eval_every", "0", "--track", "lighthouse",
-            "--vae_path", str(tmp_path / "vae.pth"), "--runs_dir", str(tmp_path), "--run_name", "r",
-            "--quality", "ld"]
+            "--encoder_path", str(tmp_path / "enc.pth"), "--runs_dir", str(tmp_path), "--run_name", "r",
+            "--quality", "ld", "--policy", kind.split("_")[1]]
     train.main(train.parse_args(base))
     ck = load_checkpoint(tmp_path / "r" / "ppo-latest.pth", torch.device("cpu"))
     assert ck["global_step"] == 32 and ck["update"] == 1
     train.main(train.parse_args(base[:5] + ["64"] + base[6:] + ["--resume"]))
-    assert load_checkpoint(tmp_path / "r" / "ppo-latest.pth", torch.device("cpu"))["global_step"] == 64
+    ck = load_checkpoint(tmp_path / "r" / "ppo-latest.pth", torch.device("cpu"))
+    assert ck["global_step"] == 64
+    encoder = train.load_encoder(ck["config"]["vae_path"], torch.device("cpu"))  # what eval.py and demo.py do
+    assert type(encoder) is (RoadEncoder if kind == "road_gru" else SmallVAE)
+    policy = train.load_policy(ck, encoder.zdim)
+    assert (policy.state_size > 0) == (kind == "road_gru")
 
 
 def test_resume_refuses_a_different_vae(tmp_path):  # final review Important 2
@@ -97,3 +107,21 @@ def test_fresh_run_refuses_to_overwrite_checkpoints(tmp_path):  # final review (
     with pytest.raises(FileExistsError):
         train.main(train.parse_args(["--runs_dir", str(tmp_path), "--run_name", "r", "--vae_path", str(tmp_path / "none.pth")]))
     assert (tmp_path / "r" / "ppo-latest.pth").read_bytes() == b"old run"
+
+
+def test_collector_wipes_memory_between_episodes():
+    from src.model import RecurrentActorCritic
+
+    torch.manual_seed(0)
+    enc = ObsEncoder(SmallVAE(64), torch.device("cpu"))
+    dim = 64 + STATE_DIM
+    model = RecurrentActorCritic(dim)
+    col = RolloutCollector(FakeVecEnv(), enc, model, 1, torch.device("cpu"))
+    col.reset()
+    buf = RolloutBuffer(6, 2, dim, state_size=model.state_size)
+    col.collect(buf)
+    assert buf.starts[:, 0].tolist() == [True, False, False, True, False, False]
+    assert (buf.states[3] == 0).all() and (buf.states[2] != 0).any() and (buf.states[4] != 0).any()
+    # what training recomputes equals what was recorded while driving
+    _, values = model.evaluate(torch.from_numpy(buf.obs), torch.from_numpy(buf.states[0]), torch.from_numpy(buf.starts))
+    np.testing.assert_allclose(values.detach().numpy(), buf.values, rtol=1e-4, atol=1e-5)

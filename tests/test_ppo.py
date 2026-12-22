@@ -45,9 +45,9 @@ def test_ppo_clip_bounds():  # bug 1
     torch.manual_seed(0)
     model = ActorCritic(8)
     obs = torch.randn(32, 8)
-    a, logp, v = model.act(obs)
+    a, logp, v, _ = model.act(obs)
     batch = dict(obs=obs, actions=a, log_probs=logp - 1.0,  # ratio = e > 1.2
-                 advantages=torch.ones(32), returns=v)
+                 advantages=torch.ones(32), returns=v, states=None, starts=None)
     _, stats = ppo_loss(model, batch, PPOConfig(norm_adv=False))
     assert stats["clipfrac"] == pytest.approx(1.0)
     assert stats["policy_loss"] == pytest.approx(-1.2, abs=1e-5)
@@ -57,7 +57,7 @@ def test_minibatches_cover_every_sample_once():
     buf = RolloutBuffer(8, 4, 3)
     buf.obs[:] = np.arange(32).reshape(8, 4, 1)
     batches = buf.minibatches(np.zeros((8, 4)), np.zeros((8, 4)), 5, np.random.default_rng(0))
-    seen = np.concatenate([b["obs"][:, 0] for b in batches])
+    seen = np.concatenate([b["obs"][0, :, 0] for b in batches])
     assert sorted(seen.tolist()) == list(range(32))
 
 
@@ -67,7 +67,7 @@ def test_update_raises_logprob_of_good_actions():
     cfg = PPOConfig(minibatch_size=64, epochs=4, norm_adv=False)
     buf = RolloutBuffer(16, 4, 8)
     obs = torch.randn(16, 4, 8)
-    a, lp, v = model.act(obs.reshape(-1, 8))
+    a, lp, v, _ = model.act(obs.reshape(-1, 8))
     buf.obs[:] = obs.numpy()
     buf.actions[:] = a.reshape(16, 4, 5).numpy()
     buf.log_probs[:] = lp.reshape(16, 4).numpy()
@@ -80,3 +80,46 @@ def test_update_raises_logprob_of_good_actions():
         new_lp = model(obs.reshape(-1, 8))[0].log_prob(a)
     assert (new_lp - lp).mean() > 0
     assert set(stats) >= {"policy_loss", "value_loss", "entropy", "approx_kl", "clipfrac"}
+
+
+def test_chunks_keep_time_order_and_cover_everything_once():
+    buf = RolloutBuffer(8, 3, 1, state_size=2)
+    buf.obs[..., 0] = np.arange(8)[:, None] + 100 * np.arange(3)
+    buf.states[..., 0] = buf.obs[..., 0]
+    seen = []
+    for b in buf.minibatches(np.zeros((8, 3)), np.zeros((8, 3)), 8, np.random.default_rng(0), chunk=4):
+        assert b["obs"].shape[0] == 4 and b["obs"].shape[1] in (1, 2)  # 6 sequences, 2 at a time
+        assert (np.diff(b["obs"][..., 0], axis=0) == 1).all()  # consecutive steps of one env
+        np.testing.assert_array_equal(b["states"][:, 0], b["obs"][0, :, 0])  # memory at the chunk's start
+        seen += b["obs"].ravel().tolist()
+    assert sorted(seen) == sorted(buf.obs.ravel().tolist())
+
+
+def test_memory_policy_learns_a_task_that_needs_memory():
+    """The cue is shown only at the first of 4 steps; the last action must repeat it."""
+    from src.model import RecurrentActorCritic
+
+    torch.manual_seed(0)
+    rng = np.random.default_rng(0)
+    model = RecurrentActorCritic(2, (2,), hidden=32)
+    opt = torch.optim.Adam(model.parameters(), 3e-3)
+    cfg = PPOConfig(minibatch_size=128, gamma=0.9, chunk=4)
+    for _ in range(60):
+        buf = RolloutBuffer(16, 32, 2, action_dims=1, state_size=model.state_size)
+        state, right = model.initial_state(32), []
+        for t in range(16):
+            if t % 4 == 0:
+                cue, state = rng.integers(0, 2, 32), model.initial_state(32)
+            obs = np.zeros((32, 2), np.float32)
+            obs[:, 0], obs[:, 1] = (cue * 2 - 1) * (t % 4 == 0), t % 4 == 3
+            before = state
+            a, lp, v, state = model.act(torch.from_numpy(obs), state)
+            reward = ((a[:, 0].numpy() == cue) & (t % 4 == 3)).astype(np.float32)
+            if t % 4 == 3:
+                right.append(reward.mean())
+            buf.add(t, obs=obs, actions=a.numpy(), log_probs=lp.numpy(), values=v.numpy(), rewards=reward,
+                    dones=np.full(32, t % 4 == 3), terminals=np.full(32, t % 4 == 3), states=before.numpy(),
+                    starts=np.full(32, t % 4 == 0))
+        buf.next_values[:-1] = buf.values[1:]
+        ppo_update(model, opt, buf, cfg, "cpu", rng)
+    assert np.mean(right) > 0.95

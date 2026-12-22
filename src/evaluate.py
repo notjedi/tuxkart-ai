@@ -48,9 +48,11 @@ def evaluate(venv, encoder, model, num_frames: int, device, laps: int, determini
     stack.reset_all(encoder.encode(obs["image"]))
     returns, lengths, done_laps, records = np.zeros(n), np.zeros(n, int), np.zeros(n, int), []
     model.eval()
+    memory = model.initial_state(n)
     while (done_laps < laps).any():
         policy_obs = np.concatenate([stack.get(), np.asarray(obs["state"], np.float32)], axis=1)
-        actions = model.act(torch.from_numpy(policy_obs).to(device), deterministic)[0].cpu().numpy()
+        actions, _, _, memory = model.act(torch.from_numpy(policy_obs).to(device), memory, deterministic)
+        actions = actions.cpu().numpy()
         obs, rewards, dones, infos = venv.step(actions)
         returns += rewards
         lengths += 1
@@ -58,6 +60,7 @@ def evaluate(venv, encoder, model, num_frames: int, device, laps: int, determini
             on_step(infos)
         latents = encoder.encode(obs["image"])
         stack.push(latents)
+        memory = memory * torch.from_numpy(~np.asarray(dones, bool)).to(memory.device)[:, None]
         for i in np.flatnonzero(dones):
             if done_laps[i] < laps:
                 stats = _episode_stats(infos[i], returns[i], lengths[i])

@@ -1,47 +1,47 @@
 # tuxkart-ai
 
 An RL agent that learns to race in [SuperTuxKart](https://supertuxkart.net) through
-[pystk](https://github.com/philkr/pystk). The design follows world models: a frozen VAE compresses
-each frame, and a small PPO policy drives from the compressed frames plus a few race facts.
+[pystk](https://github.com/philkr/pystk). The design follows world models: a frozen encoder reads
+each frame, and a small PPO policy drives from what it read plus a few race facts.
 
 ![demo window](assets/demo_window.png)
 
 *`demo.py`: model inputs on top, the race in the middle, model outputs below.*
 
-## Architecture (V1.1)
+## Architecture (V1.2)
 
 ```
-game frame 144x96 grey ──► VAE encoder (frozen) ──► z (64) ─► 5-frame stack (320) ─┐
-                                                                                   ├─► obs (346)
-what a player knows (26) ──────────────────────────────────────────────────────────┘      │
-                                                  actor MLP 256-256 ─► 5 action heads ◄───┤
-                                                  critic MLP 256-256 ─► value V(s)  ◄─────┘
+game frame 144x96 grey ──► road encoder (frozen) ──► 79 ─► last 2 frames (158) ─┐
+                                                                                ├─► obs (184)
+what a player knows (26) ───────────────────────────────────────────────────────┘      │
+                                        actor: 128 ─► GRU memory 128 ─► 5 action heads ◄┤
+                                        critic: 128 ─► GRU memory 128 ─► value V(s)  ◄──┘
 ```
 
-- **VAE** (`src/vae/model.py`, 4.0M params): 4 conv layers (32/64/128/256, stride 2) down to
-  256x6x9, then `z = 64`. Trained once on 100k frames from random tracks, karts and directions
-  (AI and random driving), then frozen.
-- **Policy** (`src/model.py`, 315k params): separate actor and critic MLPs (tanh), orthogonal init.
+- **Road encoder** (`src/road.py`, 0.8M params): a small CNN trained to answer "where does the road
+  go?" from one frame: road points 5 to 40 m ahead, offset, heading, width, on the road or not.
+  Track geometry labels its training frames and is never an input. It hands the policy its 15 answers
+  and 64 features. Trained on 122k frames from the 18 training tracks in both directions, then frozen.
+- **Policy** (`src/model.py`): actor and critic each have a short memory (GRU), wiped at every new
+  episode. PPO trains it on sequences of 16 decisions.
 - **PPO** (`src/ppo.py`): GAE (0.995 / 0.95), clip 0.2, 4 epochs, minibatch 512, entropy 0.01.
   Time-limit truncation bootstraps from `V(terminal_obs)` instead of treating it as a crash.
-- **Speed** (M1 Pro): the VAE runs on MPS and the policy on CPU. 12 envs collect about
-  500–740 decisions/s. Fixed-track resets use `race.restart()` (about 3 ms instead of about 600 ms).
+- **Speed** (M1 Pro): the encoder runs on MPS and the policy on CPU. Fixed-track resets use
+  `race.restart()` (about 3 ms instead of about 600 ms).
 
-The VAE keeps the road, the horizon and the karts, and blurs the rest:
-
-![VAE reconstructions](assets/vae_recon.png)
-
-*Top: frames. Bottom: VAE reconstructions.*
+On 4 tracks left out of its training, the encoder tells which side the road bends to 89% of the
+time (the V1 VAE with a trained readout: 73%). A fixed steering rule on its output alone finished
+laps on 2 of those 4 tracks.
 
 ### Inputs
 
 The policy only gets what a player gets: the picture, and what the screen or the controls tell you.
 V1 also fed it the track offset, heading and lap progress; it drove from those and ignored the
-picture (blanking the frames changed nothing), so V1.1 removes them.
+picture (blanking the frames changed nothing), so V1.1 removed them.
 
 | Part | Size | What |
 |---|---|---|
-| VAE latents | 5 x 64 | the last 5 frames, encoded |
+| road encoder | 2 x 79 | the last 2 frames, encoded |
 | place | 1 | race position scaled to [0, 1] |
 | powerup, attachment | 11 + 6 | one-hot |
 | forward, sideways speed | 2 | m/s / 30, relative to where the kart points |
@@ -74,7 +74,7 @@ the episode instead.
 ### Held-out tracks
 
 `xr591` and `candela_city` are never trained on (`train.py` refuses them) and never pick a
-checkpoint. The VAE was trained on frames from random tracks, so it may have seen them.
+checkpoint. The road encoder has never seen them either (`train_road.py` refuses them too).
 
 ## Results (V1)
 
@@ -97,11 +97,12 @@ Python 3.10, torch, pystk 1.1.2, gym 0.21, stable-baselines3 1.8 (vec envs only)
 raylib (demo only).
 
 ```bash
-python train_vae.py                                   # collect frames, train the VAE
-python train.py --run_name v1.1 --pin_tracks --num_envs 18 --total_steps 8000000
-python eval.py --model_path runs/v1.1/ppo-best.pth --laps 5 --held_out_laps 10 --video
-python compare.py runs/v1.1 runs/other                # side by side, per track
-python demo.py --model_path runs/v1.1/ppo-best.pth --track lighthouse
+python train_road.py --collect                        # label frames on the training tracks
+python train_road.py --epochs 12 --out models/road.pth
+python train.py --run_name v1.2 --pin_tracks --num_envs 18 --total_steps 8000000
+python eval.py --model_path runs/v1.2/ppo-best.pth --laps 5 --held_out_laps 10 --video
+python compare.py runs/v1.2 runs/other                # side by side, per track
+python demo.py --model_path runs/v1.2/ppo-best.pth --track lighthouse
 tensorboard --logdir runs
 pytest -m "not slow"                                  # add the slow tests with plain `pytest`
 ```
@@ -119,7 +120,7 @@ V1 checkpoints need the V1 code (`8f4fb5f`).
 - [ ] another regularization step (maybe) would be to take `x` number of actions randomly, like not
       sample from the dist but totally random steps and have the model recover from that - so as to see
       how the model recovers from that state?
-- [ ] V2: end-to-end CNN policy instead of the frozen VAE
+- [ ] V2: fine-tune the road encoder together with the policy
 - [ ] V2: try pystk's other frames (depth, instance / semantic) as inputs
 
 ## Observations:

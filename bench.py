@@ -1,4 +1,4 @@
-"""Throughput benchmark: env decisions/s per graphics preset, VAE and policy speed per device.
+"""Throughput benchmark: env decisions/s per graphics preset, encoder and policy speed per device.
 
 Usage: .venv/bin/python bench.py [--num_envs 8] [--decisions 200] [--frames_dir DIR]
 """
@@ -11,9 +11,10 @@ import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from src.features import ACCELERATE, ACTION_SPACE, STATE_DIM
-from src.model import ActorCritic
+from src.model import RecurrentActorCritic
+from src.road import RoadEncoder
 from src.utils import make_env
-from src.vae.model import SmallVAE, preprocess
+from src.vae.model import preprocess
 
 RACE_ARGS = {"track": "lighthouse", "kart": "tux", "reverse": False}
 
@@ -47,21 +48,23 @@ def _sync(device: torch.device):
 
 
 def bench_nets(device: torch.device, batch: int, repeats: int = 50):
-    vae = SmallVAE(64).to(device).eval()
-    policy = ActorCritic(5 * 64 + STATE_DIM).to(device)
+    encoder = RoadEncoder().to(device).eval()
+    obs_dim = 2 * encoder.zdim + STATE_DIM
+    policy = RecurrentActorCritic(obs_dim).to(device)
+    memory = policy.initial_state(batch)
     frames = np.random.randint(0, 256, (batch, 96, 144), dtype=np.uint8)
-    obs = np.random.randn(batch, 5 * 64 + STATE_DIM).astype(np.float32)
+    obs = np.random.randn(batch, obs_dim).astype(np.float32)
 
-    def vae_step():
+    def encoder_step():
         with torch.no_grad():
-            return vae.encode(preprocess(torch.from_numpy(frames).to(device)))[0].cpu().numpy()
+            return encoder.encode(preprocess(torch.from_numpy(frames).to(device)))[0].cpu().numpy()
 
     def policy_step():
-        a, lp, v = policy.act(torch.from_numpy(obs).to(device))
+        a, lp, v, _ = policy.act(torch.from_numpy(obs).to(device), memory)
         return a.cpu().numpy(), lp.cpu().numpy(), v.cpu().numpy()
 
     results = {}
-    for name, fn in (("vae_encode", vae_step), ("policy_act", policy_step)):
+    for name, fn in (("encode", encoder_step), ("policy_act", policy_step)):
         for _ in range(5):
             fn()
         _sync(device)
