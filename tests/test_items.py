@@ -97,7 +97,7 @@ def test_item_starts_give_items_and_sane_rewards(track):
             s = info["summary"]
             got += s["items"]["pickups"] > 0 or attached
             assert s["start"] == "item" and "finish" not in s["reward_parts"]
-            assert steps <= 280 and (info["truncated"] or info["early_end_reason"])
+            assert steps <= 130 and (info["truncated"] or info["early_end_reason"])
             driven = info["overall_distance"] - start["overall_distance"]
             assert -30 < driven < 30 * steps * 0.09
             assert s["reward_parts"]["progress"] == pytest.approx(0.05 * max(driven, 0), abs=1.5)

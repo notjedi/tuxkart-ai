@@ -76,7 +76,7 @@ the episode instead.
 
 In a normal lap the kart holds an item only a few percent of the time. With `--item_starts 0.4`, 40%
 of training episodes start 5-10 m before a random item box or banana, with rivals just ahead and
-behind, and are cut off after about 25 s (no finish bonus). Evaluation always races full laps.
+behind, and are cut off after about 12 s (no finish bonus). Evaluation always races full laps.
 
 A hit counts only when it is ours: a rival is thrown up by an explosion within 3 s of our bowling
 ball or cake, ahead of us and close, with no rival firing one too; or a rival gets a parachute or

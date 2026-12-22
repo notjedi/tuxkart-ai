@@ -319,7 +319,7 @@ class STKReward(gym.Wrapper):
     BACKWARDS = -0.05
     EARLY_END = -5.0
 
-    PRACTICE_STEPS = 550  # ~25 s: length of an episode that starts at an item
+    PRACTICE_STEPS = 260  # ~12 s: length of an episode that starts at an item
     GRID_METRES = 10.0  # places count from here on
     BACKWARD_THRESHOLD = 50
     OUT_OF_TRACK_THRESHOLD = 50  # consecutive sim steps (= 25 decisions, ~2.25 s of game time)
