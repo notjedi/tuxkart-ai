@@ -12,7 +12,7 @@ from src.utils import STK, make_env
 
 pytestmark = pytest.mark.slow
 ARGS = dict(track="lighthouse", kart="tux", reverse=False)
-GO = np.array([1, 0, 1, 0, 0, 0])
+GO = np.array([2, 1, 0, 0, 0])
 
 
 @pytest.fixture(autouse=True)
@@ -148,3 +148,23 @@ def test_restart_after_finishing_starts_a_clean_race():  # final review Importan
         _, _, done, info = agent.step(None)
         assert not done and info["finish_time"] == 0
     agent.close()
+
+
+def test_speeds_match_how_the_kart_really_moves():
+    """Forward speed follows the pedals, and steering right turns the kart to its right."""
+    env = make_env(0, "ld", ARGS)()
+    env.reset()
+    kart = lambda: env.unwrapped_agent.state.players[0].kart
+    for _ in range(12):
+        before = np.array(kart().location)
+        obs, _, _, info = env.step(GO)
+    moved = np.linalg.norm((np.array(kart().location) - before)[[0, 2]]) / (2 * STK.STEP_SIZE)
+    assert info["forward_speed"] == pytest.approx(moved, rel=0.15)
+    assert obs["state"][18] == pytest.approx(info["forward_speed"] / 30) and obs["state"][20] > 0
+    for _ in range(6):
+        *_, info = env.step(np.array([1, 1, 0, 0, 0]))
+    coasting = info["forward_speed"]
+    for _ in range(6):
+        obs, *_, info = env.step(np.array([0, 1, 0, 0, 0]))
+    assert info["forward_speed"] < coasting - 3 and obs["state"][20] < 0
+    env.close()

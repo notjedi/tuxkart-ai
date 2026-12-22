@@ -1,24 +1,23 @@
-"""Watch a trained V1 agent race, live, in colour, at game speed.
+"""Watch a trained agent race, live, in colour, at game speed.
 
 The game renders large and in colour. The policy still gets the frame it was trained on:
 shrunk to 144x96 and turned grey. Above the race: everything the model gets (its grey frame, VAE latents, race state). Below:
 what it outputs (probability of each action, the one taken, and its value estimate).
 Every sim step is shown, so the window runs at the game's real rate (1 / step_size ~ 22 fps).
 
-Usage: .venv/bin/python demo.py [--model_path models/tracks16/ppo-latest.pth] [--track lighthouse]
+Usage: .venv/bin/python demo.py --model_path runs/<run>/ppo-best.pth [--track lighthouse]
 """
 import argparse
 import time
 from pathlib import Path
 
-import gym
 import numpy as np
 import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from src.device import load_checkpoint, resolve_device
-from src.env import SkipFrame, StateObservation, STKAgent, STKEnv, STKReward
-from src.features import STATE_DIM, to_gray
+from src.evaluate import check_layout, make_colour_env
+from src.features import SPEED_CHANGE_SCALE, SPEED_SCALE, STATE_DIM
 from src.frame_stack import FrameStack
 from src.model import ActorCritic
 from src.rollout import ObsEncoder
@@ -28,58 +27,10 @@ from train import check_vae_match, load_vae
 ROOT = Path(__file__).absolute().parent
 
 
-class ColourAgent(STKAgent):
-    """Renders `scale` times larger in colour; hands the policy the usual small grey frame."""
-
-    def __init__(self, graphics, race_args, env_id=0, scale=4):
-        super().__init__(graphics, race_args, env_id)
-        self.scale = scale
-        self.frame_shape = (STK.HEIGHT, STK.WIDTH)
-        self.image = np.zeros(self.frame_shape, np.uint8)
-        self.frames = []
-
-    def _advance(self, action=None):
-        if self.ai_controlled:
-            self.race.step()
-        else:
-            if action is not None:
-                self._set_action(action)
-            self.race.step(self.action)
-        self.state.update()
-        rgb = np.asarray(self.race.render_data[0].image)
-        s, h, w = self.scale, STK.HEIGHT, STK.WIDTH
-        small = rgb.reshape(h, s, w, s, 3).mean(axis=(1, 3))
-        self.image = to_gray(np.rint(small).astype(np.uint8))
-        self.frames.append(rgb.copy())
-
-
-class CollectFrames(gym.Wrapper):
-    """Hands every colour frame rendered since the last step to the caller via info."""
-
-    def __init__(self, env, agent):
-        super().__init__(env)
-        self.agent = agent
-
-    def step(self, action):
-        obs, reward, done, info = self.env.step(action)
-        info["frames"], self.agent.frames = self.agent.frames, []
-        return obs, reward, done, info
-
-
-def make_demo_env(race_args, scale, max_steps):
-    def _init():
-        graphics = STK.get_graphic_config("ld", STK.WIDTH * scale, STK.HEIGHT * scale)
-        agent = ColourAgent(graphics, race_args, 0, scale)
-        env = StateObservation(SkipFrame(STKReward(STKEnv(agent), max_steps=max_steps), 2))
-        return CollectFrames(env, agent)
-
-    return _init
-
-
 POWERUPS = ["none", "bubblegum", "cake", "bowling", "zipper", "plunger", "switch", "swatter",
             "rubberball", "parachute", "anvil"]
 ATTACHMENTS = ["none", "parachute", "anvil", "bomb", "swatter", "bubblegum"]
-HEADS = [("accelerate", ["off", "on"]), ("brake", ["off", "on"]), ("steer", ["left", "straight", "right"]),
+HEADS = [("drive", ["brake", "coast", "go"]), ("steer", ["left", "straight", "right"]),
          ("fire", ["off", "on"]), ("drift", ["off", "on"]), ("nitro", ["off", "on"])]
 TOP, BOTTOM, PAD = 236, 168, 12
 
@@ -156,14 +107,10 @@ class Window:
         x = x0 + 216 + 2 * PAD
         col_w = (self.width - x - PAD) // 2
         rows = [
-            ("speed", st[19], 0, 1.2, f"{st[19] * 30:5.1f} m/s"),
-            ("progress", st[24], 0, 1, f"{st[24] * 100:5.1f} %"),
-            ("place", 1 - st[1], 0, 1, f"{int(round(st[1] * (d['num_karts'] - 1))) + 1} / {d['num_karts']}"),
-            ("nitro", st[0], 0, 1, f"{st[0]:.2f}"),
-            ("track offset", st[22], -2, 2, f"{st[22]:+.2f}"),
-            ("on track", st[23], 0, 1, "yes" if st[23] > 0.5 else "NO"),
-            ("heading sin", st[20], -1, 1, f"{st[20]:+.2f}"),
-            ("heading cos", st[21], -1, 1, f"{st[21]:+.2f}"),
+            ("forward speed", st[18], -1.2, 1.2, f"{st[18] * SPEED_SCALE:+5.1f} m/s"),
+            ("sideways speed", st[19], -0.5, 0.5, f"{st[19] * SPEED_SCALE:+5.1f} m/s"),
+            ("speed change", st[20], -2, 2, f"{st[20] * SPEED_CHANGE_SCALE:+5.1f} m/s"),
+            ("place", 1 - st[0], 0, 1, f"{int(round(st[0] * (d['num_karts'] - 1))) + 1} / {d['num_karts']}"),
         ]
         y = y0 + 24
         for i, (name, v, lo, hi, label) in enumerate(rows):
@@ -171,15 +118,13 @@ class Window:
             self.text_at(name, cx, cy, 12, self.dim)
             self.text_at(label, cx + col_w - 84, cy, 12)
             self.hbar(cx, cy + 15, col_w - 12, 8, v, lo, hi)
-        y += 4 * 34 + 4
-        pu = int(np.argmax(st[2:13])) if st[2:13].max() > 0 else 0
-        at = int(np.argmax(st[13:19])) if st[13:19].max() > 0 else 0
+        y += 2 * 34 + 4
+        pu = int(np.argmax(st[1:12])) if st[1:12].max() > 0 else 0
+        at = int(np.argmax(st[12:18])) if st[12:18].max() > 0 else 0
         self.text_at(f"powerup  {POWERUPS[pu]}", x, y, 12)
         self.text_at(f"attachment  {ATTACHMENTS[at]}", x + col_w, y, 12)
-        prev = st[25:31] * np.array([1, 1, 2, 1, 1, 1])
-        names = ["acc", "brk", "steer", "fire", "drift", "nitro"]
-        steer = {0: "L", 1: "S", 2: "R"}
-        parts = [f"{n} {steer[int(round(v))] if n == 'steer' else int(round(v))}" for n, v in zip(names, prev)]
+        prev = np.rint(st[21:26] + np.array([1, 1, 0, 0, 0])).astype(int)
+        parts = [f"{name} {labels[v]}" for (name, labels), v in zip(HEADS, prev)]
         self.text_at("previous action  " + "  ".join(parts), x, y + 22, 12, self.dim)
 
     def draw_outputs(self, d):
@@ -224,7 +169,7 @@ class Window:
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--model_path", type=Path, default=ROOT / "models" / "tracks16" / "ppo-latest.pth")
+    p.add_argument("--model_path", type=Path, required=True)
     p.add_argument("--vae_path", type=Path, default=ROOT / "models" / "vae-best.pth")
     p.add_argument("--track", type=str, choices=STK.TRACKS, default="lighthouse")
     p.add_argument("--num_karts", type=int, default=5)
@@ -239,13 +184,14 @@ def main(args):
     encoder = ObsEncoder(load_vae(args.vae_path, vae_device), vae_device)
     ckpt = load_checkpoint(args.model_path, torch.device("cpu"))
     check_vae_match(ckpt, args.vae_path)
+    check_layout(ckpt)
     num_frames = ckpt["config"]["num_frames"]
     model = ActorCritic(num_frames * encoder.zdim + STATE_DIM)
     model.load_state_dict(ckpt["model"])
     model.eval()
 
     race_args = {"track": args.track, "kart": "tux", "reverse": False, "num_karts": args.num_karts}
-    venv = SubprocVecEnv([make_demo_env(race_args, args.scale, 4000)], start_method="spawn")
+    venv = SubprocVecEnv([make_colour_env(race_args, args.scale, 4000)], start_method="spawn")
     window = Window(STK.WIDTH * args.scale, STK.HEIGHT * args.scale, args.fps, f"tuxkart-ai: {args.track}")
     try:
         with torch.no_grad():

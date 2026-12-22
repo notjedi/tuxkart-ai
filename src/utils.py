@@ -29,6 +29,9 @@ class STK:
         "zengarden",
     ]
 
+    HELD_OUT = ("xr591", "candela_city")  # hard tracks for evaluation only; train.py refuses them
+    TRAIN_TRACKS = [t for t in TRACKS if t not in ("xr591", "candela_city")]
+
     KARTS = [
         "adiumy",
         "amanda",
@@ -108,41 +111,6 @@ class STK:
             else pystk.PlayerConfig.Controller.PLAYER_CONTROL
         )
         return config
-
-
-class Logger:
-    """TensorBoard scalars for PPO training."""
-
-    def __init__(self, writer):
-        self.writer = writer
-
-    def log_episodes(self, episodes: list, step: int):
-        if not episodes:
-            return
-        for key in ("return", "progress", "length"):
-            self.writer.add_scalar(f"charts/episode_{key}", np.mean([e[key] for e in episodes]), step)
-        self.writer.add_scalar("charts/finish_rate", np.mean([e["finished"] for e in episodes]), step)
-        by_track = {}
-        for e in episodes:
-            by_track.setdefault(e.get("track", "unknown"), []).append(e)
-        if len(by_track) > 1:
-            for track, eps in by_track.items():
-                self.writer.add_scalar(f"tracks/{track}/progress", np.mean([e["progress"] for e in eps]), step)
-                self.writer.add_scalar(f"tracks/{track}/return", np.mean([e["return"] for e in eps]), step)
-        reasons = {}
-        for e in episodes:
-            reasons[e["reason"]] = reasons.get(e["reason"], 0) + 1
-        for reason, count in reasons.items():
-            self.writer.add_scalar(f"episodes/reason_{reason.replace(' ', '_')}", count, step)
-
-    def log_update(self, stats: dict, sps: float, step: int):
-        for key, value in stats.items():
-            self.writer.add_scalar(f"losses/{key}", value, step)
-        self.writer.add_scalar("charts/sps", sps, step)
-
-    def log_eval(self, episode: dict, step: int):
-        self.writer.add_scalar("charts/eval_return", episode["return"], step)
-        self.writer.add_scalar("charts/eval_progress", episode["progress"], step)
 
 
 def make_env(env_id: int, quality: str = "hd", race_args: dict = None, max_steps: int = 4000,

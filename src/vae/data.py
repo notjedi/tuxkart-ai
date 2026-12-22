@@ -9,10 +9,11 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from src.features import ACTION_SPACE
 from src.vae.model import FRAME_HEIGHT, FRAME_WIDTH, preprocess, vae_loss
 
 EPISODE_DECISIONS = 600  # cap per episode so data spreads across many tracks
-ACTION_NVEC = np.array([2, 2, 3, 2, 2, 2])
+ACTION_NVEC = np.array(ACTION_SPACE)
 
 
 def collect_worker(

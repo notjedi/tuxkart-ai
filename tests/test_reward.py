@@ -1,49 +1,121 @@
 import gym
 import numpy as np
+import pytest
 
-from src.env import STKReward
+from src.env import SkipFrame, STKReward
+
+GO = np.array([2, 1, 0, 0, 0])
+IDLE = dict(position=3, on_track=True, done=False, finish_time=0.0)
 
 
 class ScriptedEnv(gym.Env):
-    """Yields infos from a scripted on-track pattern while the kart keeps moving forward."""
+    """Replays a list of per-step info overrides; the kart moves 1 m forward per step by default."""
 
     observation_space = gym.spaces.Box(0, 255, (1,), np.uint8)
-    action_space = gym.spaces.MultiDiscrete([2, 2, 3, 2, 2, 2])
+    action_space = gym.spaces.MultiDiscrete([3, 3, 2, 2, 2])
 
-    def __init__(self, on_track):
-        self.on_track = list(on_track)
-        self.t = 0
+    def __init__(self, script):
+        self.script, self.t, self.distance = list(script), 0, 10.0
 
     def reset(self):
-        self.t = 0
+        self.t, self.distance = 0, 10.0
         return np.zeros(1, np.uint8)
 
     def step(self, action):
-        info = dict(done=False, nitro=False, speed=20.0, powerup=0, position=3, jumping=False,
-                    on_track=self.on_track[self.t], overall_distance=10.0 + 2.0 * self.t,
-                    track_length=880.0, finish_time=0.0)
+        step = dict(self.script[self.t])
+        self.distance += step.pop("metres", 1.0)
+        info = {**IDLE, "speed": 20.0, "overall_distance": self.distance, "track_length": 880.0, **step}
         self.t += 1
-        return np.zeros(1, np.uint8), 0.0, False, info
+        return np.zeros(1, np.uint8), 0.0, info["done"], info
 
 
-def run(pattern):
-    env = STKReward(ScriptedEnv(pattern), max_steps=10_000)
+def play(script, action=GO):
+    """Returns (rewards, last info)."""
+    env = STKReward(ScriptedEnv(script), max_steps=10_000)
     env.reset()
-    for step in range(len(pattern)):
-        _, _, done, info = env.step(np.array([1, 0, 1, 0, 0, 0]))
+    rewards = []
+    for _ in script:
+        _, r, done, info = env.step(action)
+        rewards.append(r)
         if done:
-            return step, info["early_end_reason"]
-    return None, None
+            break
+    return rewards, info
+
+
+def test_driving_forward_earns_metres_minus_time():
+    rewards, _ = play([{}, {}])
+    assert rewards[1] == pytest.approx(STKReward.PROGRESS * 1.0 + STKReward.TIME)
+
+
+def test_faster_lap_scores_higher_over_the_same_distance():
+    slow, _ = play([{"metres": 0.5}] * 100)
+    fast, _ = play([{"metres": 1.0}] * 50)
+    assert sum(fast[1:]) > sum(slow[2:])
+
+
+def test_standing_still_loses_points():
+    assert play([{}, {"metres": 0.0}])[0][1] < 0
+
+
+@pytest.mark.parametrize("button", [2, 3, 4])  # fire, drift, nitro
+def test_buttons_earn_nothing_by_themselves(button):
+    pressed = GO.copy()
+    pressed[button] = 1
+    assert play([{}, {}], pressed)[0] == play([{}, {}])[0]
+
+
+def test_place_changes_cancel_out():
+    base = sum(play([{}] * 3)[0])
+    assert play([{}, {"position": 2}])[0][1] - play([{}, {}])[0][1] == pytest.approx(STKReward.PLACE)
+    assert sum(play([{}, {"position": 2}, {}])[0]) == pytest.approx(base)  # pass and be passed
+
+
+def test_finishing_first_beats_finishing_last():
+    def finish(place):
+        end = {"position": place, "done": True, "finish_time": 50.0}
+        return play([{"position": place}, end])[0][1]
+
+    scores = [finish(p) for p in range(1, 6)]
+    assert scores[0] > scores[1] > scores[2] > scores[3] == scores[4]
+    assert scores[4] > STKReward.FINISH * 0.9  # finishing last still pays, and is not clipped
+    assert scores[0] - scores[4] == pytest.approx(STKReward.PODIUM[1])
+
+
+def test_off_track_and_backwards_cost_points():
+    plain = play([{}, {}])[0][1]
+    assert play([{}, {"on_track": False}])[0][1] == pytest.approx(plain + STKReward.OFF_TRACK)
+    assert play([{}, {"metres": -1.0}])[0][1] == pytest.approx(STKReward.BACKWARDS + STKReward.TIME)
 
 
 def test_brief_off_track_moments_do_not_add_up():
-    # 30 off-track steps in every 60: 300 off-track steps in total, never more than 30 in a row
-    pattern = ([False] * 30 + [True] * 30) * 10
-    assert run(pattern) == (None, None)
+    pattern = ([{"on_track": False}] * 30 + [{}] * 30) * 10
+    assert play(pattern)[1]["early_end_reason"] is None
 
 
 def test_long_off_track_stretch_ends_the_episode():
-    pattern = [True] * 10 + [False] * 100
-    step, reason = run(pattern)
-    assert reason == "Outside track"
-    assert step == 10 + STKReward.OUT_OF_TRACK_THRESHOLD  # ends on the first step past the limit
+    rewards, info = play([{}] * 10 + [{"on_track": False}] * 100)
+    assert info["early_end_reason"] == "Outside track"
+    assert len(rewards) - 1 == 10 + STKReward.OUT_OF_TRACK_THRESHOLD
+    assert rewards[-1] < STKReward.EARLY_END * 0.9
+
+
+def test_stuck_kart_ends_the_episode():
+    assert play([{"metres": 0.0}] * 300)[1]["early_end_reason"] == "Stuck"
+
+
+def test_last_info_carries_an_episode_summary_that_adds_up():
+    script = [{}] * 5 + [{"on_track": False}] * 5 + [{"done": True, "finish_time": 9.0, "position": 1}]
+    rewards, info = play(script)
+    summary = info["summary"]
+    assert sum(summary["reward_parts"].values()) == pytest.approx(sum(rewards))
+    assert summary["reward_parts"]["finish"] == pytest.approx(STKReward.FINISH + STKReward.PODIUM[1])
+    assert summary["mean_speed"] == pytest.approx(20.0)
+    assert summary["off_track_share"] == pytest.approx(5 / 11)
+    assert summary["action_share"]["accelerate"] == 1.0 and summary["action_share"]["drift"] == 0.0
+
+
+def test_skip_frame_adds_up_rewards():
+    env = SkipFrame(STKReward(ScriptedEnv([{}] * 4)), 2)
+    env.reset()
+    env.step(GO)
+    assert env.step(GO)[1] == pytest.approx(2 * (STKReward.PROGRESS + STKReward.TIME))

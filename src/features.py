@@ -4,36 +4,68 @@ Runs inside the game worker processes, so it must stay numpy-only (no torch).
 """
 import numpy as np
 
-STATE_DIM = 31
+# action heads: drive (brake, coast, accelerate), steer (left, straight, right), fire, drift, nitro
+ACTION_SPACE = (3, 3, 2, 2, 2)
+BRAKE, COAST, ACCELERATE = 0, 1, 2
+NEUTRAL_ACTION = (COAST, 1, 0, 0, 0)
+
+STATE_DIM = 26
 POWERUP_COUNT = 11  # pystk.Powerup.Type values 0..10
 ATTACHMENT_VALUES = (9, 0, 1, 2, 3, 6)  # pystk.Attachment.Type values; 9 = NOTHING
-ACTION_SCALE = np.array([1, 1, 2, 1, 1, 1], np.float32)  # max of each action head
 
 SPEED_SCALE = 30.0
-OFFSET_CLIP = 2.0
+SPEED_CHANGE_SCALE = 5.0  # m/s per decision
+SPEED_CHANGE_CLIP = 2.0
 _GRAY_WEIGHTS = np.array([0.299, 0.587, 0.114], np.float32)
 
 
-def encode_state(info: dict, prev_action: np.ndarray, num_karts: int) -> np.ndarray:
-    """Encode race facts into a fixed (STATE_DIM,) float32 vector, each roughly in [-1, 1]."""
+def action_to_controls(action) -> dict:
+    """Turn one action (an index per head) into game controls."""
+    drive, steer, fire, drift, nitro = (int(a) for a in action)
+    return {
+        "acceleration": float(drive == ACCELERATE),
+        "brake": drive == BRAKE,  # also reverses once the kart has stopped
+        "steer": float(steer - 1),
+        "fire": bool(fire),
+        "drift": bool(drift),
+        "nitro": bool(nitro),
+    }
+
+
+def local_velocity(velocity: np.ndarray, location: np.ndarray, front: np.ndarray) -> tuple:
+    """Split world velocity into (forward, right) m/s relative to where the kart points.
+
+    Horizontal only: falling is not forward speed. Uses the kart alone, no track data.
+    """
+    hx, hz = front[0] - location[0], front[2] - location[2]
+    norm = max(float(np.hypot(hx, hz)), 1e-8)
+    hx, hz = hx / norm, hz / norm
+    return float(velocity[0] * hx + velocity[2] * hz), float(velocity[0] * hz - velocity[2] * hx)
+
+
+def encode_state(info: dict, prev_action, num_karts: int, prev_forward_speed: float = None) -> np.ndarray:
+    """Encode what a player knows besides the picture into a (STATE_DIM,) float32 vector.
+
+    [0] place, [1:12] powerup, [12:18] attachment, [18] forward speed, [19] sideways speed,
+    [20] change in forward speed since the last decision, [21:26] previous action.
+    Track position, heading and lap progress are left out on purpose.
+    """
     state = np.zeros(STATE_DIM, np.float32)
-    state[0] = float(info["nitro"])
-    state[1] = (info["position"] - 1) / max(num_karts - 1, 1)
+    state[0] = (info["position"] - 1) / max(num_karts - 1, 1)
 
     powerup = int(info["powerup"])
     if 0 <= powerup < POWERUP_COUNT:
-        state[2 + powerup] = 1.0
+        state[1 + powerup] = 1.0
     attachment = int(info["attachment"])
     if attachment in ATTACHMENT_VALUES:
-        state[13 + ATTACHMENT_VALUES.index(attachment)] = 1.0
+        state[12 + ATTACHMENT_VALUES.index(attachment)] = 1.0
 
-    state[19] = info["speed"] / SPEED_SCALE
-    state[20] = info["heading_sin"]
-    state[21] = info["heading_cos"]
-    state[22] = np.clip(info["offset"] / max(info["half_width"], 1e-6), -OFFSET_CLIP, OFFSET_CLIP)
-    state[23] = float(info["on_track"])
-    state[24] = info["progress"]
-    state[25:31] = np.asarray(prev_action, np.float32) / ACTION_SCALE
+    forward = info["forward_speed"]
+    change = 0.0 if prev_forward_speed is None else forward - prev_forward_speed
+    state[18] = forward / SPEED_SCALE
+    state[19] = info["side_speed"] / SPEED_SCALE
+    state[20] = np.clip(change / SPEED_CHANGE_SCALE, -SPEED_CHANGE_CLIP, SPEED_CHANGE_CLIP)
+    state[21:26] = np.asarray(prev_action, np.float32) - np.array([1, 1, 0, 0, 0], np.float32)
     return state
 
 

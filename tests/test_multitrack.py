@@ -3,9 +3,10 @@ import pytest
 import torch
 
 from src.env import is_fixed_race
+from src.features import ACTION_SPACE, STATE_DIM
 from src.model import ActorCritic
 from src.rollout import _episode_stats
-from src.utils import STK, Logger
+from src.utils import STK
 from src.vae.model import SmallVAE
 
 MIX = ["lighthouse", "zengarden", "hacienda"]
@@ -29,35 +30,6 @@ def test_episode_stats_carry_the_track():
     assert _episode_stats({"track": "zengarden", "progress": 0.5}, 10.0, 20)["track"] == "zengarden"
 
 
-class RecordingWriter:
-    def __init__(self):
-        self.scalars = {}
-
-    def add_scalar(self, tag, value, step):
-        self.scalars[tag] = value
-
-
-def test_logger_reports_progress_per_track():
-    writer = RecordingWriter()
-    episodes = [
-        {"track": "lighthouse", "return": 10.0, "progress": 0.8, "length": 5, "finished": False, "reason": "Stuck"},
-        {"track": "lighthouse", "return": 20.0, "progress": 0.6, "length": 5, "finished": False, "reason": "Stuck"},
-        {"track": "zengarden", "return": 5.0, "progress": 0.1, "length": 5, "finished": False, "reason": "Stuck"},
-    ]
-    Logger(writer).log_episodes(episodes, 100)
-    assert writer.scalars["tracks/lighthouse/progress"] == pytest.approx(0.7)
-    assert writer.scalars["tracks/zengarden/progress"] == pytest.approx(0.1)
-    assert writer.scalars["charts/episode_progress"] == pytest.approx(0.5)
-
-
-def test_track_flag_accepts_a_list_or_random():
-    import train
-
-    assert train.parse_args(["--track", "lighthouse", "zengarden"]).track == ["lighthouse", "zengarden"]
-    assert train.parse_args([]).track == ["lighthouse"]
-    assert train.parse_args(["--track", "random"]).track == ["random"]
-
-
 def test_pinned_envs_each_get_one_fixed_track_in_turn():
     import train
 
@@ -75,13 +47,6 @@ def test_unpinned_envs_keep_the_whole_mix():
     assert train.env_race_args(race_args, 4, pin_tracks=False) == race_args
 
 
-def test_random_track_cannot_be_pinned():
-    import train
-
-    with pytest.raises(ValueError, match="random"):
-        train.env_race_args({"track": ["random"], "kart": "tux", "reverse": False}, 0, pin_tracks=True)
-
-
 def test_pin_tracks_flag_defaults_off():
     import train
 
@@ -94,10 +59,11 @@ def test_init_from_copies_policy_weights_and_checks_the_vae(tmp_path):
 
     torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "vae.pth")
     torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64}, tmp_path / "other_vae.pth")
-    source = ActorCritic(351)
+    source = ActorCritic(5 * 64 + STATE_DIM)
     torch.save({"model": source.state_dict(),
-                "config": {"vae_sha256": train.vae_fingerprint(tmp_path / "vae.pth")}}, tmp_path / "ppo.pth")
-    target = ActorCritic(351)
+                "config": {"vae_sha256": train.vae_fingerprint(tmp_path / "vae.pth"),
+                           "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)}}, tmp_path / "ppo.pth")
+    target = ActorCritic(5 * 64 + STATE_DIM)
     train.init_model_from(target, tmp_path / "ppo.pth", tmp_path / "vae.pth", torch.device("cpu"))
     for a, b in zip(source.parameters(), target.parameters()):
         assert torch.equal(a, b)

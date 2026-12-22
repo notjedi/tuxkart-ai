@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
-from src.features import STATE_DIM
+from src.features import ACCELERATE, ACTION_SPACE, STATE_DIM
 from src.model import ActorCritic
 from src.utils import make_env
 from src.vae.model import SmallVAE, preprocess
@@ -31,8 +31,8 @@ def bench_env(quality: str, num_envs: int, decisions: int, frames_dir: Path = No
         rng = np.random.default_rng(0)
         start = time.perf_counter()
         for _ in range(decisions):
-            actions = rng.integers(0, [2, 2, 3, 2, 2, 2], size=(num_envs, 6))
-            actions[:, 0] = 1  # mostly drive forward, like a learning agent
+            actions = rng.integers(0, ACTION_SPACE, size=(num_envs, len(ACTION_SPACE)))
+            actions[:, 0] = ACCELERATE  # mostly drive forward, like a learning agent
             venv.step(actions)
         return decisions * num_envs / (time.perf_counter() - start)
     finally:
@@ -82,6 +82,7 @@ def main():
     args = parser.parse_args()
 
     devices = [torch.device("cpu")] + ([torch.device("mps")] if torch.backends.mps.is_available() else [])
+    devices += [torch.device("cuda")] if torch.cuda.is_available() else []
     print(f"{'network':<12}{'device':<8}{'ms / batch of ' + str(args.num_envs):>20}")
     for device in devices:
         for name, ms in bench_nets(device, args.num_envs).items():

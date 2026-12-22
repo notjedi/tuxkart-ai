@@ -69,7 +69,7 @@ def test_update_raises_logprob_of_good_actions():
     obs = torch.randn(16, 4, 8)
     a, lp, v = model.act(obs.reshape(-1, 8))
     buf.obs[:] = obs.numpy()
-    buf.actions[:] = a.reshape(16, 4, 6).numpy()
+    buf.actions[:] = a.reshape(16, 4, 5).numpy()
     buf.log_probs[:] = lp.reshape(16, 4).numpy()
     buf.values[:] = v.reshape(16, 4).numpy()
     buf.rewards[:] = 1.0

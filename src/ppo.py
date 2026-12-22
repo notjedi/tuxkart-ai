@@ -17,7 +17,7 @@ from src.model import ACTION_SHAPE
 @dataclass
 class PPOConfig:
     num_steps: int = 256
-    gamma: float = 0.99
+    gamma: float = 0.995  # looks ~18 s ahead at 11 decisions/s, so place and finish matter
     lam: float = 0.95
     lr: float = 3e-4
     adam_eps: float = 1e-5

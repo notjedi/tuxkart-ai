@@ -3,12 +3,13 @@ import pytest
 import torch
 
 from src.device import load_checkpoint
+from src.features import STATE_DIM
 from src.model import ActorCritic
 from src.ppo import RolloutBuffer
 from src.rollout import ObsEncoder, RolloutCollector
 from src.vae.model import SmallVAE
 
-OBS_DIM = 5 * 64 + 31
+OBS_DIM = 5 * 64 + STATE_DIM
 
 
 class FakeVecEnv:
@@ -21,7 +22,7 @@ class FakeVecEnv:
         return self._obs(0)
 
     def _obs(self, k):
-        return {"image": np.full((2, 96, 144), k, np.uint8), "state": np.full((2, 31), k, np.float32)}
+        return {"image": np.full((2, 96, 144), k, np.uint8), "state": np.full((2, STATE_DIM), k, np.float32)}
 
     def step(self, actions):
         self.t += 1
@@ -31,7 +32,7 @@ class FakeVecEnv:
             for info in infos:
                 info["terminal_observation"] = {
                     "image": np.full((96, 144), 200, np.uint8),
-                    "state": np.zeros(31, np.float32),
+                    "state": np.zeros(STATE_DIM, np.float32),
                 }
         return self._obs(0 if done else self.t), np.ones(2, np.float32), np.array([done, done]), infos
 
@@ -67,14 +68,14 @@ def test_train_smoke_and_resume(tmp_path):  # Review Focus 5
     import train
 
     torch.save({"model": SmallVAE(64).state_dict(), "zdim": 64, "epoch": 0, "val_loss": 0.0}, tmp_path / "vae.pth")
-    base = ["--num_envs", "2", "--num_steps", "16", "--total_steps", "32", "--eval_interval", "1000",
-            "--vae_path", str(tmp_path / "vae.pth"), "--save_dir", str(tmp_path),
-            "--log_dir", str(tmp_path / "tb"), "--quality", "ld"]
+    base = ["--num_envs", "2", "--num_steps", "16", "--total_steps", "32", "--eval_every", "0", "--track", "lighthouse",
+            "--vae_path", str(tmp_path / "vae.pth"), "--runs_dir", str(tmp_path), "--run_name", "r",
+            "--quality", "ld"]
     train.main(train.parse_args(base))
-    ck = load_checkpoint(tmp_path / "ppo-latest.pth", torch.device("cpu"))
+    ck = load_checkpoint(tmp_path / "r" / "ppo-latest.pth", torch.device("cpu"))
     assert ck["global_step"] == 32 and ck["update"] == 1
     train.main(train.parse_args(base[:5] + ["64"] + base[6:] + ["--resume"]))
-    assert load_checkpoint(tmp_path / "ppo-latest.pth", torch.device("cpu"))["global_step"] == 64
+    assert load_checkpoint(tmp_path / "r" / "ppo-latest.pth", torch.device("cpu"))["global_step"] == 64
 
 
 def test_resume_refuses_a_different_vae(tmp_path):  # final review Important 2
@@ -91,7 +92,8 @@ def test_resume_refuses_a_different_vae(tmp_path):  # final review Important 2
 def test_fresh_run_refuses_to_overwrite_checkpoints(tmp_path):  # final review (re-graded) Important
     import train
 
-    (tmp_path / "ppo-latest.pth").write_bytes(b"old run")
+    (tmp_path / "r").mkdir()
+    (tmp_path / "r" / "ppo-latest.pth").write_bytes(b"old run")
     with pytest.raises(FileExistsError):
-        train.main(train.parse_args(["--save_dir", str(tmp_path), "--vae_path", str(tmp_path / "none.pth")]))
-    assert (tmp_path / "ppo-latest.pth").read_bytes() == b"old run"
+        train.main(train.parse_args(["--runs_dir", str(tmp_path), "--run_name", "r", "--vae_path", str(tmp_path / "none.pth")]))
+    assert (tmp_path / "r" / "ppo-latest.pth").read_bytes() == b"old run"

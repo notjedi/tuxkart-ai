@@ -1,3 +1,6 @@
+# training runs (logs, videos, checkpoints)
+runs/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

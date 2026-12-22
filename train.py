@@ -1,6 +1,7 @@
-"""Train the V1 PPO agent on SuperTuxKart with a frozen SmallVAE image encoder.
+"""Train the PPO agent on SuperTuxKart with a frozen SmallVAE image encoder.
 
-Usage: .venv/bin/python train.py [--track lighthouse] [--total_steps 10000000] [--resume]
+Usage: .venv/bin/python train.py --run_name my-run --pin_tracks --num_envs 18 [--total_steps 8000000] [--resume]
+Everything the run produces goes in runs/<run_name>/ (see src/runlog.py).
 """
 import argparse
 import hashlib
@@ -13,15 +14,19 @@ from stable_baselines3.common.vec_env import SubprocVecEnv
 from torch.utils.tensorboard import SummaryWriter
 
 from src.device import load_checkpoint, resolve_device
-from src.features import STATE_DIM
+from src.evaluate import check_layout, evaluate, make_eval_venv, record_laps
+from src.features import ACTION_SPACE, STATE_DIM
 from src.model import ActorCritic
 from src.ppo import PPOConfig, RolloutBuffer, ppo_update
-from src.rollout import ObsEncoder, RolloutCollector, run_episode
-from src.utils import STK, Logger, make_env
+from src.rollout import ObsEncoder, RolloutCollector
+from src.runlog import RunLog
+from src.utils import STK, make_env
 from src.vae.model import SmallVAE
 
 ROOT = Path(__file__).absolute().parent
 NUM_FRAMES = 5
+# training tracks, easy to hard, that pick the best checkpoint; held-out tracks are only reported
+EVAL_TRAIN_TRACKS = ["lighthouse", "hacienda", "abyss", "black_forest", "snowtuxpeak", "zengarden"]
 
 
 def _reverse(value: str):
@@ -35,8 +40,8 @@ def parse_args(argv=None):
     defaults = PPOConfig()
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     # environment
-    p.add_argument("--track", type=str, nargs="+", choices=STK.TRACKS + ["random"], default=["lighthouse"],
-                   help="one or more tracks to draw from each episode, or random")
+    p.add_argument("--track", type=str, nargs="+", choices=STK.TRAIN_TRACKS, default=STK.TRAIN_TRACKS,
+                   help="tracks to train on (default: all but the held-out ones, which are refused)")
     p.add_argument("--kart", type=str, choices=STK.KARTS + ["random"], default="tux")
     p.add_argument("--reverse", type=_reverse, default=False, help="true, false or random")
     p.add_argument("--num_karts", type=int, default=5)
@@ -61,9 +66,11 @@ def parse_args(argv=None):
     p.add_argument("--vae_device", type=str, default="auto", help="locked by bench.py: mps on Apple")
     p.add_argument("--policy_device", type=str, default="cpu", help="locked by bench.py: tiny MLP")
     # bookkeeping
-    p.add_argument("--eval_interval", type=int, default=10, help="updates between eval episodes")
-    p.add_argument("--save_dir", type=Path, default=ROOT / "models")
-    p.add_argument("--log_dir", type=Path, default=ROOT / "tensorboard")
+    p.add_argument("--run_name", type=str, default=None, help="folder under --runs_dir (default: date and time)")
+    p.add_argument("--runs_dir", type=Path, default=ROOT / "runs")
+    p.add_argument("--eval_every", type=int, default=500_000, help="decisions between evaluations; 0 turns them off")
+    p.add_argument("--eval_laps", type=int, default=2, help="laps per eval env (held-out tracks get 2 envs each)")
+    p.add_argument("--no_video", action="store_true", help="do not record held-out laps at each evaluation")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--init_from", type=Path, default=None,
                    help="start a new run from another run's policy weights (same VAE required)")
@@ -77,8 +84,6 @@ def env_race_args(race_args: dict, env_id: int, pin_tracks: bool) -> dict:
     if not pin_tracks:
         return race_args
     tracks = race_args["track"]
-    if "random" in tracks:
-        raise ValueError("--pin_tracks needs a list of named tracks, not random")
     return {**race_args, "track": [tracks[env_id % len(tracks)]]}
 
 
@@ -101,6 +106,7 @@ def init_model_from(model, ckpt_path: Path, vae_path: Path, device):
     """Copy policy weights from another run's checkpoint (curriculum warm start)."""
     ckpt = load_checkpoint(ckpt_path, device)
     check_vae_match(ckpt, vae_path)
+    check_layout(ckpt)
     model.load_state_dict(ckpt["model"])
 
 
@@ -111,12 +117,17 @@ def load_vae(path: Path, device) -> SmallVAE:
     return vae
 
 
+def checkpoint_score(laps: list) -> float:
+    """Finish rate + mean progress on the training tracks. Held-out laps must not pick the model."""
+    train_laps = [lap for lap in laps if lap["split"] == "train"]
+    return float(np.mean([lap["finished"] + lap["progress"] for lap in train_laps]))
+
+
 def main(args):
-    latest_path, best_path = args.save_dir / "ppo-latest.pth", args.save_dir / "ppo-best.pth"
+    run_dir = args.runs_dir / (args.run_name or time.strftime("%Y%m%d-%H%M%S"))
+    latest_path, best_path = run_dir / "ppo-latest.pth", run_dir / "ppo-best.pth"
     if latest_path.exists() and not args.resume:
-        raise FileExistsError(
-            f"{latest_path} exists; pass --resume to continue it or --save_dir for a new run"
-        )
+        raise FileExistsError(f"{latest_path} exists; pass --resume to continue it or another --run_name")
     torch.manual_seed(args.seed)
     np_rng = np.random.default_rng(args.seed)
     vae_device = resolve_device(args.vae_device)
@@ -138,32 +149,50 @@ def main(args):
     model = ActorCritic(obs_dim).to(policy_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=cfg.adam_eps)
 
-    args.save_dir.mkdir(parents=True, exist_ok=True)
     vae_sha256 = vae_fingerprint(args.vae_path)
-    update, global_step, best_return = 0, 0, -float("inf")
+    update, global_step, best_score = 0, 0, -float("inf")
     if args.resume and latest_path.exists():
         ckpt = load_checkpoint(latest_path, policy_device)
         check_vae_match(ckpt, args.vae_path)
+        check_layout(ckpt)
         model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
-        update, global_step, best_return = ckpt["update"], ckpt["global_step"], ckpt["best_return"]
+        update, global_step, best_score = ckpt["update"], ckpt["global_step"], ckpt["best_score"]
         print(f"resumed from update {update}, step {global_step}")
     elif args.init_from is not None:
         init_model_from(model, args.init_from, args.vae_path, policy_device)
         print(f"initialised policy from {args.init_from}")
+
+    log = RunLog(run_dir, SummaryWriter(run_dir / "tb"))
+    log.write_config(vars(args), ppo=cfg.to_dict(), vae_sha256=vae_sha256, eval_train_tracks=EVAL_TRAIN_TRACKS)
 
     def save(path: Path):
         config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
         torch.save(
             {
                 "model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": update,
-                "global_step": global_step, "best_return": best_return,
-                "config": {**config, "zdim": encoder.zdim, "num_frames": NUM_FRAMES, "vae_sha256": vae_sha256},
+                "global_step": global_step, "best_score": best_score,
+                "config": {**config, "zdim": encoder.zdim, "num_frames": NUM_FRAMES, "vae_sha256": vae_sha256,
+                           "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)},
             },
             path,
         )
 
-    logger = Logger(SummaryWriter(args.log_dir / "ppo"))
+    def run_eval() -> float:
+        nonlocal eval_venv
+        if eval_venv is None:
+            eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, race_args, args.quality, args.max_steps)
+        laps = evaluate(eval_venv, encoder, model, NUM_FRAMES, policy_device, args.eval_laps)
+        log.evals(laps, global_step)
+        if not args.no_video:
+            record_laps(STK.HELD_OUT, race_args, encoder, model, NUM_FRAMES, policy_device,
+                        run_dir / "videos", f"step{global_step:09d}", max_steps=args.max_steps)
+        for split in ("held_out", "train"):
+            rows = [lap for lap in laps if lap["split"] == split]
+            print(f"eval {split:9s} finished {sum(r['finished'] for r in rows)}/{len(rows)}  "
+                  f"progress {np.mean([r['progress'] for r in rows]):.2f}", flush=True)
+        return checkpoint_score(laps)
+
     venv = SubprocVecEnv(
         [
             make_env(i, args.quality, env_race_args(race_args, i, args.pin_tracks), args.max_steps,
@@ -180,37 +209,33 @@ def main(args):
         while global_step < args.total_steps:
             start = time.perf_counter()
             episodes = collector.collect(buffer)
-            global_step += cfg.num_steps * args.num_envs
-            sps = cfg.num_steps * args.num_envs / (time.perf_counter() - start)
+            collect_time = time.perf_counter() - start
             stats = ppo_update(model, optimizer, buffer, cfg, policy_device, np_rng)
+            total_time = time.perf_counter() - start
+            batch = cfg.num_steps * args.num_envs
+            previous_step, global_step = global_step, global_step + batch
             update += 1
-            logger.log_episodes(episodes, global_step)
-            logger.log_update(stats, sps, global_step)
+            log.episodes(episodes, global_step)
+            log.update(stats, {"sps": batch / total_time, "collect_sps": batch / collect_time}, global_step)
             mean_return = np.mean([e["return"] for e in episodes]) if episodes else float("nan")
             print(
-                f"update {update:5d}  step {global_step:9d}  sps {sps:6.0f}  episodes {len(episodes):3d}  "
+                f"update {update:5d}  step {global_step:9d}  sps {batch / total_time:6.0f}  episodes {len(episodes):3d}  "
                 f"return {mean_return:8.2f}  kl {stats['approx_kl']:.4f}  ev {stats['explained_variance']:.2f}",
                 flush=True,
             )
 
-            if update % args.eval_interval == 0:
-                if eval_venv is None:
-                    eval_venv = SubprocVecEnv(
-                        [make_env(args.num_envs, args.quality, race_args, args.max_steps)],
-                        start_method="spawn",
-                    )
-                episode = run_episode(eval_venv, encoder, model, NUM_FRAMES, policy_device)
-                logger.log_eval(episode, global_step)
-                print(f"eval  return {episode['return']:.2f}  progress {episode['progress']:.2f}  {episode['reason']}")
-                if episode["return"] > best_return:
-                    best_return = episode["return"]
+            last = global_step >= args.total_steps
+            if args.eval_every and (last or global_step // args.eval_every > previous_step // args.eval_every):
+                score = run_eval()
+                if score > best_score:
+                    best_score = score
                     save(best_path)
             save(latest_path)
     finally:
         venv.close()
         if eval_venv is not None:
             eval_venv.close()
-        logger.writer.close()
+        log.close()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@ import pytest
 import torch
 from PIL import Image
 
+from src.features import ACTION_SPACE, STATE_DIM
 from src.model import ActorCritic
+from src.runlog import read_rows
 from src.vae.model import SmallVAE
 
 
@@ -30,10 +32,22 @@ def test_eval_runs_an_episode(tmp_path, capsys):
     import eval as eval_script
 
     _save_vae(tmp_path / "vae.pth")
-    torch.save({"model": ActorCritic(5 * 64 + 31).state_dict(), "config": {"zdim": 64, "num_frames": 5}},
+    torch.save({"model": ActorCritic(5 * 64 + STATE_DIM).state_dict(), "global_step": 7,
+                "config": {"zdim": 64, "num_frames": 5, "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)}},
                tmp_path / "ppo.pth")
     eval_script.main(eval_script.parse_args(
         ["--model_path", str(tmp_path / "ppo.pth"), "--vae_path", str(tmp_path / "vae.pth"),
-         "--quality", "ld", "--max_steps", "40", "--device", "cpu"]
+         "--quality", "ld", "--max_steps", "40", "--device", "cpu", "--track", "xr591", "lighthouse",
+         "--laps", "2", "--envs", "2", "--video", "--out_dir", str(tmp_path / "out")]
     ))
-    assert "return" in capsys.readouterr().out
+    assert "xr591" in capsys.readouterr().out
+    laps = read_rows(tmp_path / "out" / "final.jsonl")
+    assert sorted((r["track"], r["split"]) for r in laps) == [("lighthouse", "train")] * 2 + [("xr591", "held_out")] * 2
+    assert laps[0]["step"] == 7 and (tmp_path / "out" / "videos" / "final_xr591.mp4").stat().st_size > 1000
+
+
+def test_v1_checkpoints_are_refused_with_a_clear_message():
+    from src.evaluate import check_layout
+
+    with pytest.raises(ValueError, match="8f4fb5f"):
+        check_layout({"config": {"zdim": 64, "num_frames": 5}})

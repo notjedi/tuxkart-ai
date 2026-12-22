@@ -1,37 +1,72 @@
 import numpy as np
+import pytest
 
-from src.features import ATTACHMENT_VALUES, STATE_DIM, encode_state, progress_term, to_gray
-
-BASE = dict(
-    nitro=False, position=1, powerup=0, attachment=9, speed=15.0, heading_sin=0.0,
-    heading_cos=1.0, offset=2.0, half_width=4.0, on_track=True, progress=0.25,
+from src.features import (
+    ACTION_SPACE, ATTACHMENT_VALUES, STATE_DIM, action_to_controls, encode_state, lap_progress,
+    local_velocity, progress_term, to_gray,
 )
+
+BASE = dict(position=1, powerup=0, attachment=9, forward_speed=15.0, side_speed=0.0)
+COAST = np.array([1, 1, 0, 0, 0])
 
 
 def test_shape_dtype():
-    s = encode_state(BASE, np.zeros(6), 5)
-    assert s.shape == (STATE_DIM,) and s.dtype == np.float32
+    s = encode_state(BASE, COAST, 5)
+    assert s.shape == (STATE_DIM,) == (26,) and s.dtype == np.float32
+
+
+def test_state_uses_only_what_a_player_knows():  # no track geometry, lap progress or pickup radar
+    s = encode_state(BASE, COAST, 5)  # BASE has none of those keys, so using one would raise
+    hidden = dict(offset=9.0, half_width=1.0, on_track=False, heading_sin=1.0, heading_cos=0.0,
+                  progress=0.9, nitro=True)
+    np.testing.assert_array_equal(encode_state({**BASE, **hidden}, COAST, 5), s)
 
 
 def test_position_scaling():
-    assert encode_state({**BASE, "position": 1}, np.zeros(6), 5)[1] == 0.0
-    assert encode_state({**BASE, "position": 5}, np.zeros(6), 5)[1] == 1.0
+    assert encode_state({**BASE, "position": 1}, COAST, 5)[0] == 0.0
+    assert encode_state({**BASE, "position": 5}, COAST, 5)[0] == 1.0
 
 
 def test_one_hots():
-    s = encode_state({**BASE, "powerup": 7, "attachment": 6}, np.zeros(6), 5)
-    assert s[2 + 7] == 1 and s[2:13].sum() == 1
-    assert s[13 + ATTACHMENT_VALUES.index(6)] == 1 and s[13:19].sum() == 1
+    s = encode_state({**BASE, "powerup": 7, "attachment": 6}, COAST, 5)
+    assert s[1 + 7] == 1 and s[1:12].sum() == 1
+    assert s[12 + ATTACHMENT_VALUES.index(6)] == 1 and s[12:18].sum() == 1
 
 
 def test_unknown_attachment_is_all_zero():
-    assert encode_state({**BASE, "attachment": 42}, np.zeros(6), 5)[13:19].sum() == 0
+    assert encode_state({**BASE, "attachment": 42}, COAST, 5)[12:18].sum() == 0
 
 
-def test_offset_clip_and_prev_action_scale():
-    s = encode_state({**BASE, "offset": 40.0}, np.array([1, 0, 2, 0, 1, 0]), 5)
-    assert s[22] == 2.0
-    np.testing.assert_allclose(s[25:31], [1, 0, 1, 0, 1, 0])
+def test_speeds_are_signed_and_scaled():
+    s = encode_state({**BASE, "forward_speed": -6.0, "side_speed": 3.0}, COAST, 5, prev_forward_speed=-4.0)
+    np.testing.assert_allclose(s[18:21], [-0.2, 0.1, -0.4])
+
+
+def test_speed_change_is_zero_without_a_previous_step_and_clipped():
+    assert encode_state(BASE, COAST, 5)[20] == 0.0
+    assert encode_state(BASE, COAST, 5, prev_forward_speed=-15.0)[20] == 2.0
+
+
+def test_previous_action_is_centred():
+    np.testing.assert_allclose(encode_state(BASE, np.array([2, 0, 1, 0, 1]), 5)[21:], [1, -1, 1, 0, 1])
+    np.testing.assert_allclose(encode_state(BASE, COAST, 5)[21:], 0)
+
+
+def test_local_velocity_splits_forward_and_right():
+    # driving along +x while facing +x; the kart's right is then -z (y is up)
+    fwd, side = local_velocity(np.array([10.0, 5.0, -2.0]), np.array([0, 0, 0.0]), np.array([1.0, 0, 0]))
+    assert fwd == pytest.approx(10.0) and side == pytest.approx(2.0)
+    assert local_velocity(np.array([-3.0, 0, 0]), np.zeros(3), np.array([1.0, 0, 0]))[0] == pytest.approx(-3.0)
+
+
+def test_drive_head_never_brakes_and_accelerates_together():
+    assert ACTION_SPACE == (3, 3, 2, 2, 2)
+    brake, coast, go = (action_to_controls([d, 1, 0, 0, 0]) for d in range(3))
+    assert (brake["acceleration"], brake["brake"]) == (0.0, True)
+    assert (coast["acceleration"], coast["brake"]) == (0.0, False)
+    assert (go["acceleration"], go["brake"]) == (1.0, False)
+    c = action_to_controls([2, 0, 1, 0, 1])
+    assert (c["steer"], c["fire"], c["drift"], c["nitro"]) == (-1.0, True, False, True)
 
 
 def test_to_gray():
@@ -54,8 +89,6 @@ def test_progress_term_ignores_wrap_and_reset_spike():  # Review Focus 1
 
 
 def test_lap_progress_is_one_at_finish_and_zero_before_start():  # final review Important 1
-    from src.features import lap_progress
-
     assert lap_progress(-879.9, 0.0, 1, 880.0) == 0.0  # behind the start line
     assert lap_progress(440.0, 0.0, 1, 880.0) == 0.5
     assert lap_progress(880.0, 53.4, 1, 880.0) == 1.0  # crossed the line: distance_down_track wraps to ~0

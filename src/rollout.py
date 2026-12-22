@@ -2,7 +2,7 @@
 
 Policy observation = [VAE latents of the last `num_frames` frames, race state vector].
 """
-from typing import Callable, List, Optional
+from typing import List
 
 import numpy as np
 import torch
@@ -46,6 +46,8 @@ def _episode_stats(info: dict, ep_return: float, ep_length: int) -> dict:
         "finished": finished,
         "finish_time": float(info.get("finish_time", 0.0)),
         "reason": reason,
+        "place": int(info.get("position", 0)),
+        **info.get("summary", {}),
     }
 
 
@@ -120,36 +122,3 @@ class RolloutCollector:
         for (t, i), value in boot.items():
             buffer.next_values[t, i] = value
         return finished
-
-
-def run_episode(
-    venv1,
-    encoder: ObsEncoder,
-    model,
-    num_frames: int,
-    policy_device,
-    deterministic: bool = True,
-    on_frame: Optional[Callable[[np.ndarray], None]] = None,
-) -> dict:
-    """Play one episode in a single-env vec env and return its stats."""
-    device = torch.device(policy_device)
-    stack = FrameStack(1, num_frames, encoder.zdim)
-    obs = venv1.reset()
-    stack.reset_all(encoder.encode(obs["image"]))
-    state = np.asarray(obs["state"], np.float32)
-    ep_return, length = 0.0, 0
-    model.eval()
-    while True:
-        policy_obs = np.concatenate([stack.get(), state], axis=1)
-        actions = model.act(torch.from_numpy(policy_obs).to(device), deterministic)[0].cpu().numpy()
-        obs, rewards, dones, infos = venv1.step(actions)
-        ep_return += float(rewards[0])
-        length += 1
-        if dones[0]:
-            if on_frame is not None:
-                on_frame(infos[0]["terminal_observation"]["image"])
-            return _episode_stats(infos[0], ep_return, length)
-        if on_frame is not None:
-            on_frame(obs["image"][0])
-        stack.push(encoder.encode(obs["image"]))
-        state = np.asarray(obs["state"], np.float32)

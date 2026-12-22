@@ -6,7 +6,9 @@ import torch
 from torch import nn
 from torch.distributions import Categorical
 
-ACTION_SHAPE = (2, 2, 3, 2, 2, 2)
+from src.features import ACCELERATE, ACTION_SPACE
+
+ACTION_SHAPE = ACTION_SPACE
 
 
 class MultiCategorical:
@@ -62,6 +64,9 @@ class ActorCritic(nn.Module):
                 nn.init.zeros_(m.bias)
         nn.init.orthogonal_(self.policy_head.weight, gain=0.01)
         nn.init.orthogonal_(self.value_head.weight, gain=1.0)
+        if self.action_shape == ACTION_SHAPE:  # start out mostly driving forward, not reversing
+            with torch.no_grad():
+                self.policy_head.bias[ACCELERATE] = 1.0
 
     def forward(self, obs: torch.Tensor) -> Tuple[MultiCategorical, torch.Tensor]:
         logits = self.policy_head(self.actor(obs))
