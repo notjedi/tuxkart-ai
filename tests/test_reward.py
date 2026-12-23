@@ -6,7 +6,8 @@ from src.env import SkipFrame, STKReward
 
 GO = np.array([2, 1, 0, 0, 0, 0])
 IDLE = dict(position=3, on_track=True, done=False, finish_time=0.0, practice=False, start="grid", hits=0,
-            items=dict(pickups=0, uses=0, hits=0), happened=set(), drifts=0, rescues=0, rescuing=False)
+            items=dict(pickups=0, uses=0, hits=0), happened=set(), drifts=0, rescues=0, rescuing=False,
+            boost=0, drift_time=0.0, burning=False, empty_nitro=False)
 PRACTICE = dict(practice=True, start="bend")
 
 
@@ -185,14 +186,50 @@ def test_bananas_cost_and_passing_the_bomb_pays():
     assert play([{}, {"happened": {"bombs_passed"}}])[0][1] - base == pytest.approx(STKReward.PASS_BOMB)
 
 
-def test_pickup_bonus_fades_out():
-    script = [{}, {"items": dict(pickups=1, uses=0, hits=0), "happened": {"nitro"}}, {"items": dict(pickups=1, uses=0, hits=0)}]
-    for share in (1.0, 0.25, 0.0):
-        env = STKReward(ScriptedEnv(script), max_steps=100)
-        env.set_pickup_bonus(share)
-        env.reset()
-        first, got, after = (env.step(GO)[1] for _ in range(3))
-        assert got - after == pytest.approx(share * (STKReward.BOX + STKReward.NITRO))
+def extra(**step):
+    """What one step earns more than plain driving."""
+    return play([{}, step])[0][1] - play([{}, {}])[0][1]
+
+
+def test_boxes_and_nitro_pay_and_missing_a_row_of_boxes_costs_less():
+    assert extra(items=dict(pickups=1, uses=0, hits=0)) == pytest.approx(STKReward.BOX)
+    assert extra(happened={"nitro"}) == pytest.approx(STKReward.NITRO)
+    assert extra(happened={"missed_boxes"}) == pytest.approx(STKReward.MISSED_BOX)
+    assert 0 < -STKReward.MISSED_BOX < STKReward.BOX
+
+
+def test_a_shot_costs_and_only_a_hit_makes_up_for_it():
+    assert extra(happened={"shots"}) == pytest.approx(STKReward.SHOT) and STKReward.SHOT < 0
+    assert STKReward.HIT + STKReward.SHOT == pytest.approx(2.0)
+
+
+def test_nitro_pays_while_it_burns_and_an_empty_tank_costs_a_little():
+    assert extra(burning=True) == pytest.approx(STKReward.BURN)
+    assert extra(empty_nitro=True) == pytest.approx(STKReward.EMPTY_NITRO)
+
+
+def test_calling_the_bird_in_the_air_above_the_road_costs():
+    assert extra(happened={"air_rescues"}, rescues=1, rescuing=True) == pytest.approx(STKReward.AIR_RESCUE)
+
+
+def drift(steps, boost, **step):
+    return [{}] + [{"drift_time": 0.045 * (i + 1), **step} for i in range(steps)] + [{"boost": boost, **step}]
+
+
+def drift_pay(script):
+    return play(script + [{"done": True, "finish_time": 9.0}])[1]["summary"]["reward_parts"].get("boost", 0.0)
+
+
+def test_the_second_boost_of_a_drift_pays_more_than_two_short_drifts():
+    short, long = drift_pay(drift(24, 1)), drift_pay(drift(68, 2))
+    assert short == pytest.approx(STKReward.BOOST[1]) and long == pytest.approx(STKReward.BOOST[2])
+    assert long > 68 / 24 * short
+
+
+def test_drifting_without_getting_anywhere_or_off_the_road_pays_nothing():
+    assert drift_pay(drift(24, 1, metres=0.05)) == 0  # circles
+    assert drift_pay(drift(24, 1, on_track=False)) == 0
+    assert drift_pay(drift(10, 0)) == 0
 
 
 def test_a_rescue_costs_only_time_and_ground():

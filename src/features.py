@@ -92,6 +92,7 @@ class PathDistance:
 CAKE, BOWLING, PARACHUTE, ANVIL = 2, 3, 9, 10  # pystk.Powerup.Type values
 EXPLOSIVES = (CAKE, BOWLING)
 GIVES_ATTACHMENT = {PARACHUTE: 0, ANVIL: 1}  # powerup -> attachment the rivals get
+JUDGED = (CAKE, BOWLING, PARACHUTE, ANVIL)  # items whose hits we can tell, so only these can be wasted
 
 
 class HitDetector:
@@ -102,7 +103,8 @@ class HitDetector:
       fired within `WINDOW` steps, the kart is ahead of where we fired and close, and no rival
       fired an explosive in that time.
     - Parachute, anvil: a rival gets the attachment right after we fire it.
-    Other items (plunger, swatter, switch, bubblegum) leave no clear trace and never count.
+    Other items (plunger, swatter, switch, bubblegum) leave no clear trace and never count, as a hit or as a
+    shot: a plunger that hits and a rival that brakes look too much alike.
     """
 
     WINDOW = 70  # sim steps, ~3 s
@@ -112,7 +114,7 @@ class HitDetector:
 
     def __init__(self):
         self.t = 0
-        self.uses = self.pickups = self.hits = 0
+        self.uses = self.shots = self.pickups = self.hits = 0
         self.prev = None
         self.holding_fire = False
         self.shot = self.gift = None  # (time, place, direction) / (time, attachment)
@@ -133,6 +135,7 @@ class HitDetector:
             held = int(old_powerups[me])
             self.pickups += held == 0 and powerups[me] != 0
             self.uses += bool(fire and held)
+            self.shots += bool(fire and held in JUDGED)
             if fire and held in EXPLOSIVES:
                 self.shot = (self.t, old_locations[me].copy(), np.asarray(heading, np.float64))
             if fire and held in GIVES_ATTACHMENT:

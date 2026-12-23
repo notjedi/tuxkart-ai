@@ -49,8 +49,6 @@ def parse_args(argv=None):
                         "before drawing again; a new draw takes ~0.6 s")
     p.add_argument("--starts", choices=["mix", "grid"], default="mix",
                    help="mix: short practice drives and full races in the shares of src/starts.py; grid: only races")
-    p.add_argument("--pickup_bonus_until", type=float, default=0.5,
-                   help="share of the run after which boxes and nitro earn nothing; fades from the start")
     p.add_argument("--num_steps", type=int, default=defaults.num_steps)
     p.add_argument("--total_steps", type=int, default=10_000_000, help="agent decisions, all envs")
     p.add_argument("--lr", type=float, default=defaults.lr)
@@ -101,9 +99,10 @@ def init_model_from(model, ckpt_path: Path, encoder_path: Path, device):
 
 
 def checkpoint_score(laps: list) -> float:
-    """Finish rate + mean progress on the training tracks. Held-out laps must not pick the model."""
+    """Finish rate + mean progress + half a point for winning, on the training tracks. Places keep the score
+    from topping out once every lap is finished. Held-out laps must not pick the model."""
     train_laps = [lap for lap in laps if lap["split"] == "train"]
-    return float(np.mean([lap["finished"] + lap["progress"] for lap in train_laps]))
+    return float(np.mean([lap["finished"] * (1 + 0.125 * (5 - lap["place"])) + lap["progress"] for lap in train_laps]))
 
 
 def main(args):
@@ -164,7 +163,7 @@ def main(args):
     def run_eval() -> float:
         nonlocal eval_venv
         if eval_venv is None:
-            eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, eval_race_args(race_args), args.quality, args.max_steps)
+            eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, eval_race_args(race_args), args.quality, args.max_steps, encoder.detail)
         laps = evaluate(eval_venv, encoder, model, args.num_frames, policy_device, args.eval_laps)
         log.evals(laps, global_step)
         if not args.no_video:
@@ -190,8 +189,6 @@ def main(args):
         collector.reset()
         buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim, state_size=model.state_size)
         while global_step < args.total_steps:
-            fade = max(0.0, 1 - global_step / max(args.pickup_bonus_until * args.total_steps, 1))
-            venv.env_method("set_pickup_bonus", fade)
             start = time.perf_counter()
             episodes = collector.collect(buffer)
             collect_time = time.perf_counter() - start
@@ -213,7 +210,7 @@ def main(args):
             last = global_step >= args.total_steps
             if args.eval_every and (last or global_step // args.eval_every > previous_step // args.eval_every):
                 score = run_eval()
-                if score > best_score:
+                if score >= best_score:  # of equals, the one that trained longer
                     best_score = score
                     save(best_path)
             save(latest_path)

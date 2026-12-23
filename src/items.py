@@ -98,6 +98,7 @@ class ItemEvents:
 
     def __init__(self):
         self.counts = {"nitro": 0, "bananas": 0, "bombs_passed": 0}
+        self.cans = set()  # nitro taken in this step, by type
         self.known, self.kinds, self.places = -1, [], np.zeros((0, 3))
         self.taken = {}
         self.t = self.bomb_steps = 0
@@ -108,9 +109,11 @@ class ItemEvents:
         self.t += 1
         if len(items) != self.known:  # karts drop gum, so the list changes
             self.known, self.kinds = len(items), [kind_of(i) for i in items]
+            self.types = [getattr(i.type, "name", None) for i in items]
             self.gum = [i.type == pystk.Item.Type.BUBBLEGUM for i in items]
             self.places = np.array([i.location for i in items], np.float64).reshape(-1, 3)
         old, new, happened = self.attachments, list(attachments), set()
+        self.cans = set()
         near = np.flatnonzero(np.linalg.norm(self.places - np.asarray(location, np.float64), axis=1) < 2 * self.REACH)
         gap = {i: float(np.linalg.norm(self.places[i] - location)) for i in near}
         for i, distance in gap.items():
@@ -118,6 +121,7 @@ class ItemEvents:
                 self.taken[i] = self.t
                 if self.kinds[i] == "nitro":
                     happened.add("nitro")
+                    self.cans.add(self.types[i])
                 elif self.gum[i] and new[me] != SHIELD:
                     happened.add("bananas")
         if old is not None:
@@ -131,6 +135,72 @@ class ItemEvents:
         for name in happened:
             self.counts[name] += 1
         return happened
+
+
+class NitroTank:
+    """How much nitro the kart has, in seconds. The game does not tell; a player sees it on the screen."""
+
+    CAN = {"NITRO_SMALL": 1.0, "NITRO_BIG": 3.0}
+    MAX = 20.0
+
+    def __init__(self, step_size: float):
+        self.step_size, self.left = step_size, 0.0
+
+    def update(self, cans, pressed: bool) -> tuple:
+        """(nitro burned in this sim step, button pressed on an empty tank). `cans`: types just taken."""
+        burning, empty = pressed and self.left > 0, pressed and self.left <= 0
+        if burning:
+            self.left = max(0.0, self.left - self.step_size)
+            self.left = 0.0 if self.left < 1e-6 else self.left
+        self.left = min(self.MAX, self.left + sum(self.CAN[c] for c in cans))
+        return burning, empty
+
+
+class BoxRows:
+    """Tells when the kart drove past a row of boxes without taking one. Call `update` once per sim step.
+
+    One box is enough: the others in its row are not missed. A row does not count when the kart already has an
+    item, when it was out of reach, or when rivals had just taken every box of it.
+
+    :param boxes: (metres along the track, location) of every box on the road
+    """
+
+    SAME_ROW = 6.0  # metres between neighbours along the track
+    PAST = 2.0  # metres behind the row where it is decided
+    REACH = 12.0  # metres from the kart to a box when it passes: further away is another branch of the road
+    TOUCH = 2.0
+    BACK = 45  # sim steps, ~2 s: a box that was taken comes back
+    TAKEN = 60  # sim steps for which taking a box counts for its row
+
+    def __init__(self, boxes: list, track_length: float):
+        boxes = sorted(boxes, key=lambda b: b[0])
+        self.along, self.length = np.array([b[0] for b in boxes], np.float64), track_length
+        self.places = np.array([b[1] for b in boxes], np.float64).reshape(-1, 3)
+        self.row = np.cumsum(np.diff(self.along, prepend=self.along[:1]) > self.SAME_ROW)
+        self.ends = np.array([self.along[self.row == r].max() for r in range(self.row.max() + 1)]) if boxes else np.zeros(0)
+        self.reset()
+
+    def reset(self):
+        self.t, self.last, self.took = 0, None, -10**6
+        self.gone = np.full(len(self.along), -10**6)  # when somebody last touched each box
+
+    def update(self, distance: float, karts, me: int, holding: bool, took: bool, carried: bool) -> bool:
+        """`distance`: ours along the track; `karts`: location of every kart; `took`: we got an item just now."""
+        self.t += 1
+        last, self.last = self.last, distance
+        if took:
+            self.took = self.t
+        if not len(self.ends):
+            return False
+        gaps = np.linalg.norm(np.asarray(karts, np.float64)[:, None] - self.places[None], axis=2)
+        self.gone[(gaps < self.TOUCH).any(axis=0)] = self.t
+        if last is None or carried or not 0 < distance - last < 10:
+            return False
+        passed = np.flatnonzero((distance - self.ends - self.PAST) % self.length < distance - last)
+        if holding or self.t - self.took < self.TAKEN:
+            return False
+        free = (self.t - self.gone > self.BACK) & (gaps[me] < self.REACH)
+        return any(free[self.row == r].any() for r in passed)
 
 
 def rival_ahead(location, front, rivals) -> tuple:
