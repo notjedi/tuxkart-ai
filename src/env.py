@@ -100,6 +100,7 @@ class STKAgent:
         self.on_track = True
         self.hits = HitDetector()
         self.new_hits = 0
+        self.draw = True  # False: nobody looks at the picture of the next sim step
         self.broken = False  # the game lost a kart: its position is not a number any more
         self.last_info = None
         self.image = np.zeros(self.frame_shape, np.uint8)
@@ -121,6 +122,8 @@ class STKAgent:
             setattr(self.action, name, value)
 
     def _advance(self, action=None):
+        if hasattr(self.race, "draw"):  # only in the game built by tools/build_pystk.sh: twice as fast
+            self.race.draw = self.draw
         if self.ai_controlled:
             self.race.step()
         else:
@@ -132,6 +135,8 @@ class STKAgent:
         if self.broken:
             return  # keep the last good picture and facts; the episode ends here
         self._track_distances()
+        if not self.draw:
+            return
         view = self.race.render_data[0]
         self.image = picture(np.asarray(view.image), np.asarray(view.depth), self.detail)
 
@@ -620,7 +625,7 @@ class STKReward(gym.Wrapper):
 
 
 class SkipFrame(gym.Wrapper):
-    """Repeat each action for `skip` sim steps and add up the rewards."""
+    """Repeat each action for `skip` sim steps and add up the rewards. Only the last step's picture is made."""
 
     def __init__(self, env, skip: int):
         super().__init__(env)
@@ -628,11 +633,16 @@ class SkipFrame(gym.Wrapper):
 
     def step(self, action):
         total_reward = 0.0
-        for _ in range(self._skip):
+        agent = getattr(self.unwrapped, "agent", None)
+        for i in range(self._skip):
+            if agent is not None:
+                agent.draw = i == self._skip - 1
             obs, reward, done, info = self.env.step(action)
             total_reward += reward
             if done:
                 break
+        if agent is not None:
+            agent.draw = True
         return obs, total_reward, done, info
 
 

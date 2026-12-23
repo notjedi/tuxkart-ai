@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from src.features import BOWLING, HitDetector
+from src.features import BOWLING, SWATTER, HitDetector
 
 NONE, PARACHUTE_ITEM = 9, 9  # attachment "nothing"; powerup "parachute"
 
@@ -45,8 +45,8 @@ def test_a_shot_that_misses_earns_nothing():
 
 
 def test_only_items_we_can_judge_count_as_shots():
-    for item, shots in ((BOWLING, 1), (2, 1), (PARACHUTE_ITEM, 1), (10, 1), (5, 0), (7, 0), (1, 0), (4, 0)):
-        assert Scene().shoot(item).step(n=5).detector.shots == shots  # not plunger, swatter, gum, zipper
+    for item, shots in ((BOWLING, 1), (2, 1), (PARACHUTE_ITEM, 1), (10, 1), (SWATTER, 1), (5, 0), (1, 0), (4, 0)):
+        assert Scene().shoot(item).step(n=5).detector.shots == shots  # not plunger, gum, zipper
 
 
 def test_a_crash_we_did_not_cause_earns_nothing():
@@ -190,3 +190,27 @@ def test_bomb_starts_hand_out_a_bomb_and_bend_starts_reach_drifting_speed():
         assert info["start"] == "bend" and info["speed"] > 9
     finally:
         env.close()
+
+
+def swat(speeds, gap=3.0, swatter=True):
+    """The rival, `gap` metres away, goes through these speeds while we hold the swatter out."""
+    s = Scene(rival=(0, 0, gap))
+    s.attachments[0] = 3 if swatter else NONE
+    s.step(n=3)
+    for v in speeds:
+        s.speed[1, 2] = v - 0.01  # `step` adds it
+        s.where[0] = s.where[1] - np.array([0, 0, gap])
+        s.step()
+    return s.total
+
+
+def test_a_swatted_rival_counts_once():
+    assert swat([17.0, 17.0, 11.667] + [10.0] * 20) == 1
+    assert swat([18.6, 11.083] + [9.5] * 20) == 1  # a slower kart
+
+
+def test_a_rival_that_slows_down_for_another_reason_is_not_swatted():
+    assert swat([17.0, 11.667] + [10.0] * 20, swatter=False) == 0
+    assert swat([17.0, 11.667] + [10.0] * 20, gap=15.0) == 0
+    assert swat([17.0, 14.0, 12.0, 10.0, 10.0, 10.0]) == 0  # brakes
+    assert swat([17.0, 11.667, 10.0, 8.6, 7.5]) == 0

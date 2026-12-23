@@ -42,6 +42,8 @@ def parse_args(argv=None):
     p.add_argument("--max_steps", type=int, default=4000, help="sim steps per episode (2 per decision)")
     # rollout / PPO
     p.add_argument("--num_envs", type=int, default=8)
+    p.add_argument("--games_at_once", type=int, default=None,
+                   help="how many envs step at the same time (default: all); a bit more than the CPU has threads")
     p.add_argument("--pin_tracks", action="store_true",
                    help="give env i the track list[i %% n] for good, so resets are fast restarts")
     p.add_argument("--stick_episodes", type=int, default=1,
@@ -62,6 +64,8 @@ def parse_args(argv=None):
     p.add_argument("--num_frames", type=int, default=2, help="encoded frames the policy sees at once")
     p.add_argument("--chunk", type=int, default=16, help="decisions per training sequence")
     p.add_argument("--encoder_device", type=str, default="auto", help="locked by bench.py: mps on Apple")
+    p.add_argument("--update_threads", type=int, default=None,
+                   help="CPU threads for the learning step, when the games stand still (default: as torch likes)")
     p.add_argument("--policy_device", type=str, default="cpu", help="locked by bench.py: tiny network")
     # bookkeeping
     p.add_argument("--run_name", type=str, default=None, help="folder under --runs_dir (default: date and time)")
@@ -157,8 +161,9 @@ def main(args):
                 "config": {**config, "zdim": encoder.zdim, "encoder_sha256": encoder_sha256,
                            "state_dim": STATE_DIM, "action_space": list(ACTION_SPACE)},
             },
-            path,
+            path.with_suffix(".tmp"),
         )
+        path.with_suffix(".tmp").replace(path)  # a crash while saving must not cost the last good file
 
     def run_eval() -> float:
         nonlocal eval_venv
@@ -185,14 +190,17 @@ def main(args):
     )
     eval_venv = None
     try:
-        collector = RolloutCollector(venv, encoder, model, args.num_frames, policy_device)
+        collector = RolloutCollector(venv, encoder, model, args.num_frames, policy_device, args.games_at_once)
         collector.reset()
         buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim, state_size=model.state_size)
         while global_step < args.total_steps:
             start = time.perf_counter()
             episodes = collector.collect(buffer)
             collect_time = time.perf_counter() - start
+            driving_threads = torch.get_num_threads()
+            torch.set_num_threads(args.update_threads or driving_threads)
             stats = ppo_update(model, optimizer, buffer, cfg, policy_device, np_rng)
+            torch.set_num_threads(driving_threads)
             total_time = time.perf_counter() - start
             batch = cfg.num_steps * args.num_envs
             previous_step, global_step = global_step, global_step + batch
@@ -213,6 +221,7 @@ def main(args):
                 if score >= best_score:  # of equals, the one that trained longer
                     best_score = score
                     save(best_path)
+                save(run_dir / f"ppo-step{global_step:09d}.pth")
             save(latest_path)
     finally:
         venv.close()

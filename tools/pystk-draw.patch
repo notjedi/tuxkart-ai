@@ -1,0 +1,40 @@
+Lets Python skip drawing single steps: `race.draw = False` moves the world and the camera, keeps the last picture.
+
+diff --git a/pystk_cpp/binding.cpp b/pystk_cpp/binding.cpp
+index e358148..0dee8a8 100644
+--- a/pystk_cpp/binding.cpp
++++ b/pystk_cpp/binding.cpp
+@@ -187,6 +187,7 @@ PYBIND11_MODULE(pystk, m) {
+         .def("step", (bool (PySTKRace::*)(const std::vector<PySTKAction> &)) &PySTKRace::step, py::arg("action"), "Take a step with an action per agent")
+         .def("step", (bool (PySTKRace::*)(const PySTKAction &)) &PySTKRace::step, py::arg("action"), "Take a step with an action for agent 0")
+         .def("step", (bool (PySTKRace::*)()) &PySTKRace::step, "Take a step without changing the action")
++        .def_readwrite("draw", &PySTKRace::draw, "Draw the next steps? False keeps the last picture")
+         .def("stop", &PySTKRace::stop,"Stop the race")
+ #ifdef SERVER_ONLY
+ .def_property_readonly("render_data", [](const PySTKRace &) -> py::list {return py::list();}, "rendering data from the last step")
+diff --git a/pystk_cpp/pystk.cpp b/pystk_cpp/pystk.cpp
+index a26db25..b675ae7 100644
+--- a/pystk_cpp/pystk.cpp
++++ b/pystk_cpp/pystk.cpp
+@@ -443,7 +443,7 @@ bool PySTKRace::step() {
+         World::getWorld()->updateGraphics(dt);
+ 
+         irr_driver->minimalUpdate(dt);
+-        render(dt);
++        if (draw) render(dt);
+     } else {
+         World::getWorld()->updateGraphicsMinimal(dt);
+     }
+diff --git a/pystk_cpp/pystk.hpp b/pystk_cpp/pystk.hpp
+index eb91f4a..a8a4429 100644
+--- a/pystk_cpp/pystk.hpp
++++ b/pystk_cpp/pystk.hpp
+@@ -114,6 +114,8 @@ public:
+ 	bool step(const std::vector<PySTKAction> &);
+ 	bool step(const PySTKAction &);
+ 	bool step();
++	/** False: move the world and the camera, but do not draw this step (keeps the last picture) */
++	bool draw = true;
+ 	void stop();
+ #ifndef SERVER_ONLY
+ 	const std::vector<std::shared_ptr<PySTKRenderData> > & render_data() const { return render_data_; }

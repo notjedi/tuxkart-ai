@@ -44,17 +44,23 @@ class TrackGeometry:
         self._dir = -direction if flip_direction else direction
         self._half_width = self.path_width.reshape(len(self.path_nodes)) / 2.0
 
+    def nearest(self, points: np.ndarray) -> tuple:
+        """(nearest segment, how far along it from 0 to 1) of every point, (K, 3)."""
+        rel = np.asarray(points, dtype=np.float64)[:, None] - self._start  # (K, N, 3)
+        t = np.einsum("kni,ni->kn", rel, self._vec) / self._len_sq
+        np.minimum(np.maximum(t, 0.0, out=t), 1.0, out=t)
+        rel -= t[..., None] * self._vec
+        segments = np.einsum("kni,kni->kn", rel, rel).argmin(axis=1)
+        return segments, t[np.arange(len(segments)), segments]
+
     def query(self, location: np.ndarray, front: np.ndarray) -> TrackPose:
         location = np.asarray(location, dtype=np.float64)
         front = np.asarray(front, dtype=np.float64)
 
-        rel = location - self._start
-        t = np.clip(np.sum(rel * self._vec, axis=1) / self._len_sq, 0.0, 1.0)
-        closest = self._start + t[:, None] * self._vec
-        seg = int(np.argmin(np.sum((location - closest) ** 2, axis=1)))
+        seg = int(self.nearest(location[None])[0][0])
 
         d = self._dir[seg]
-        v = rel[seg]
+        v = location - self._start[seg]
         offset = float(d[0] * v[2] - d[1] * v[0])
 
         h = _unit_xz(front - location)
