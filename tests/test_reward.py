@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import gym
 import numpy as np
 import pytest
@@ -249,3 +251,12 @@ def test_rescues_put_off_being_stuck_but_not_forever():
     script = [step for n in range(100) for step in still(n) * 70]
     rewards, info = play(script)
     assert info["early_end_reason"] == "Stuck" and len(rewards) <= 3 * STKReward.STUCK_STEPS + 2
+
+
+def test_only_the_last_step_of_a_decision_is_drawn():
+    env, drawn = ScriptedEnv([{}, {}]), []
+    env.agent = SimpleNamespace(draw=True)
+    step = env.step
+    env.step = lambda action: (drawn.append(env.agent.draw), step(action))[1]
+    SkipFrame(env, 2).step(None)
+    assert drawn == [False, True] and env.agent.draw

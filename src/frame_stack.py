@@ -16,9 +16,10 @@ class FrameStack:
         """Fill every slot of env `i` with `latent` (start of a new episode)."""
         self._buf[i] = np.asarray(latent, np.float32)
 
-    def push(self, latents: np.ndarray):
-        self._buf[:, :-1] = self._buf[:, 1:]
-        self._buf[:, -1] = latents
+    def push(self, latents: np.ndarray, envs=slice(None)):
+        """Add the newest latent of these envs (default: all)."""
+        self._buf[envs, :-1] = self._buf[envs, 1:]
+        self._buf[envs, -1] = latents
 
     def get(self) -> np.ndarray:
         return self._buf.reshape(len(self._buf), -1).copy()

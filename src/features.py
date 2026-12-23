@@ -63,18 +63,15 @@ class PathDistance:
         self.length, self.me = track_length, me
         self.distance = None
 
-    def _along(self, location) -> float:
-        location = np.asarray(location, np.float64)
-        s = self.geometry.query(location, location + 1.0).segment
-        start, end = self.geometry.path_nodes[s]
-        t = np.clip((location - start) @ (end - start) / max((end - start) @ (end - start), 1e-9), 0.0, 1.0)
+    def _along(self, locations) -> np.ndarray:
+        s, t = self.geometry.nearest(locations)
         return self.ends[s, 0] + t * (self.ends[s, 1] - self.ends[s, 0])
 
     def update(self, locations, held: int = None, landed: int = None) -> np.ndarray:
         """`held`: kart whose distance stands still (the rescue bird carries it); `landed`: kart that was put
         down somewhere else, so this once its whole way back is believed. A way
         forwards is not: a rescue gains no ground, and the reading may be wrong."""
-        along = np.array([self._along(p) for p in locations])
+        along = self._along(locations)
         first = self.distance is None
         near = (0.0 if self.me is None else along[self.me]) if first else self.distance
         step = (along - near + self.length / 2) % self.length - self.length / 2  # the short way round
@@ -89,10 +86,11 @@ class PathDistance:
         return self.distance.copy()
 
 
-CAKE, BOWLING, PARACHUTE, ANVIL = 2, 3, 9, 10  # pystk.Powerup.Type values
+CAKE, BOWLING, SWATTER, PARACHUTE, ANVIL = 2, 3, 7, 9, 10  # pystk.Powerup.Type values
+SWATTER_OUT = 3  # pystk.Attachment.Type of a kart that holds its swatter out
 EXPLOSIVES = (CAKE, BOWLING)
 GIVES_ATTACHMENT = {PARACHUTE: 0, ANVIL: 1}  # powerup -> attachment the rivals get
-JUDGED = (CAKE, BOWLING, PARACHUTE, ANVIL)  # items whose hits we can tell, so only these can be wasted
+JUDGED = (CAKE, BOWLING, SWATTER, PARACHUTE, ANVIL)  # items whose hits we can tell, so only these can be wasted
 
 
 class HitDetector:
@@ -103,13 +101,17 @@ class HitDetector:
       fired within `WINDOW` steps, the kart is ahead of where we fired and close, and no rival
       fired an explosive in that time.
     - Parachute, anvil: a rival gets the attachment right after we fire it.
-    Other items (plunger, swatter, switch, bubblegum) leave no clear trace and never count, as a hit or as a
+    - Swatter: the game halves a swatted kart's top speed within two steps, so its speed falls to 7/6 of the new
+      limit and then stays exactly on it. It counts for a kart close to us while our swatter is out. A kart
+      that was already slower than the limit shows nothing and is missed.
+    Other items (plunger, switch, bubblegum) leave no clear trace and never count, as a hit or as a
     shot: a plunger that hits and a rival that brakes look too much alike.
     """
 
     WINDOW = 70  # sim steps, ~3 s
     RANGE = 45.0  # metres
     FROZEN_STEPS = 3
+    SWAT_RANGE = 6.0  # metres
     MIN_RISE = 0.5  # metres in FROZEN_STEPS: explosions 0.8-0.9, rescues ~0.2
 
     def __init__(self):
@@ -119,6 +121,8 @@ class HitDetector:
         self.holding_fire = False
         self.shot = self.gift = None  # (time, place, direction) / (time, attachment)
         self.rival_shot = -10**6
+        self.speeds = []  # of every kart, last four steps
+        self.swatter_out = -10**6  # when our swatter was last out
         self.frozen = None
 
     def update(self, me: int, fire: bool, powerups, attachments, velocities, locations, heading) -> int:
@@ -157,9 +161,21 @@ class HitDetector:
             if self.gift is not None and self.t - self.gift[0] <= 3:
                 got = rivals & (attachments == self.gift[1]) & (old_attachments != self.gift[1])
                 hits += int(got.sum())
+        hits += self._swatted(me, attachments, velocities, locations)
         self.prev = (powerups.copy(), attachments.copy(), velocities.copy(), locations.copy())
         self.hits += hits
         return hits
+
+    def _swatted(self, me: int, attachments, velocities, locations) -> int:
+        self.speeds = self.speeds[-3:] + [np.linalg.norm(velocities, axis=1)]
+        if attachments[me] == SWATTER_OUT:
+            self.swatter_out = self.t
+        if len(self.speeds) < 4 or self.t - self.swatter_out > 3:
+            return 0
+        before, falling, limit, now = self.speeds
+        pinned = (before > falling) & (np.abs(6 * falling - 7 * limit) < 0.03 * limit) & (np.abs(now - limit) < 0.01) & (limit > 5)
+        near = np.linalg.norm(locations - locations[me], axis=1) < self.SWAT_RANGE
+        return int((pinned & near & (np.arange(len(near)) != me)).sum())
 
 
 def encode_state(info: dict, prev_action, num_karts: int, prev_forward_speed: float = None) -> np.ndarray:

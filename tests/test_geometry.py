@@ -52,3 +52,15 @@ def test_bridge_picks_same_level_segment():
     geo = TrackGeometry(nodes, np.full((2, 1), 6.0, dtype=np.float32))
     assert geo.query(np.array([1, 8, 0.5]), np.array([2, 8, 0.5])).segment == 1
     assert geo.query(np.array([0.5, 0, 1]), np.array([0.5, 0, 2])).segment == 0
+
+
+def test_nearest_answers_many_points_like_a_plain_search():
+    rng = np.random.default_rng(0)
+    nodes = np.cumsum(rng.normal(size=(61, 3)) * [5, 1, 5], axis=0)
+    path = np.stack([nodes[:-1], nodes[1:]], axis=1)
+    points = nodes[rng.integers(0, 61, 200)] + rng.normal(size=(200, 3)) * 4
+    segments, along = TrackGeometry(path, np.ones(60)).nearest(points)
+    for p, s, t in zip(points, segments, along):
+        ts = np.clip([(p - a) @ (b - a) / ((b - a) @ (b - a)) for a, b in path], 0, 1)
+        far = [np.linalg.norm(p - (a + u * (b - a))) for (a, b), u in zip(path, ts)]
+        assert far[s] == pytest.approx(min(far)) and t == pytest.approx(ts[s])

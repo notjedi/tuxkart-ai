@@ -1,7 +1,12 @@
+import functools
+import time
+
+import gym
 import numpy as np
 import pytest
 import torch
 from conftest import save_encoder
+from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from src.checkpoint import load_agent, load_checkpoint
 from src.features import STATE_DIM
@@ -116,3 +121,53 @@ def test_collector_wipes_memory_between_episodes():
     # what training recomputes equals what was recorded while driving
     _, values = model.evaluate(torch.from_numpy(buf.obs), torch.from_numpy(buf.states[0]), torch.from_numpy(buf.starts))
     np.testing.assert_allclose(values.detach().numpy(), buf.values, rtol=1e-4, atol=1e-5)
+
+
+class CountingEnv(gym.Env):
+    """Says how many steps it took, in the picture and in the state; env 0 is slow. Episodes last 5 + i steps."""
+
+    observation_space = gym.spaces.Dict(
+        image=gym.spaces.Box(0, 255, (4, 96, 144), np.uint8), state=gym.spaces.Box(-np.inf, np.inf, (STATE_DIM,), np.float32))
+    action_space = gym.spaces.MultiDiscrete([3, 3, 2, 2, 2, 2])
+
+    def __init__(self, i):
+        self.i, self.t = i, 0
+
+    def _obs(self):
+        return {"image": np.full((4, 96, 144), 10 * self.i + self.t, np.uint8), "state": np.full(STATE_DIM, 10 * self.i + self.t, np.float32)}
+
+    def reset(self):
+        self.t = 0
+        return self._obs()
+
+    def step(self, action):
+        time.sleep(0.02 if self.i == 0 else 0.001)
+        self.t += 1
+        done = self.t == 5 + self.i
+        return self._obs(), 10.0 * self.i + self.t, done, {"terminal": done}
+
+
+@pytest.mark.parametrize("at_once", [None, 2])
+def test_games_that_run_at_their_own_pace_keep_their_own_steps(at_once):
+    torch.manual_seed(0)
+    enc = ObsEncoder(RoadEncoder(), torch.device("cpu"))
+    dim = 2 * ZDIM + STATE_DIM
+    model = ActorCritic(dim)
+    venv = SubprocVecEnv([functools.partial(CountingEnv, i) for i in range(4)], start_method="spawn")
+    try:
+        col = RolloutCollector(venv, enc, model, 2, torch.device("cpu"), at_once)
+        col.reset()
+        for update in range(2):  # the second one goes on where the first stopped
+            buf = RolloutBuffer(16, 4, dim, state_size=model.state_size)
+            col.collect(buf)
+            for i in range(4):
+                steps = [(update * 16 + t) % (5 + i) for t in range(16)]
+                np.testing.assert_array_equal(buf.obs[:, i, -1], [10 * i + k for k in steps])
+                np.testing.assert_array_equal(buf.rewards[:, i], [10 * i + k + 1 for k in steps])
+                assert buf.starts[:, i].tolist() == [k == 0 for k in steps]
+                assert buf.dones[:, i].tolist() == [k == 4 + i for k in steps]
+            _, values = model.evaluate(torch.from_numpy(buf.obs), torch.from_numpy(buf.states[0]), torch.from_numpy(buf.starts))
+            np.testing.assert_allclose(values.detach().numpy(), buf.values, rtol=1e-3, atol=1e-4)
+            np.testing.assert_allclose(buf.next_values[:-1], buf.values[1:])
+    finally:
+        venv.close()
