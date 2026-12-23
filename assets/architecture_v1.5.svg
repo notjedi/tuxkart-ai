@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1046" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">V1.5 model architecture</title>
+<desc id="d">Picture and race facts go in; a frozen encoder turns the picture into 91 numbers per frame; an actor and a critic with memory turn 217 numbers into six button choices and one value.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#6b7280"/></marker></defs>
+<rect width="1000" height="1046" rx="14" fill="#ffffff"/>
+<text x="30" y="38" font-size="16" fill="#4b5563" text-anchor="start" font-weight="600">1  INPUTS, every 0.09 s</text>
+<rect x="30" y="52" width="450" height="146" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="48" y="78" font-size="16" fill="#1f2937" text-anchor="start" font-weight="600">The picture, 144 x 96, four layers</text>
+<rect x="48" y="92" width="96" height="64" fill="#9ca3af"/><rect x="48" y="92" width="96" height="24" fill="#d1d5db"/><path d="M56 156 Q92 130 102 116 L110 116 Q114 134 134 156 Z" fill="#4b5563"/><rect x="98" y="132" width="10" height="10" fill="#e5e7eb"/><rect x="48" y="92" width="96" height="64" fill="none" stroke="#6b7280"/>
+<text x="96" y="174" font-size="14" fill="#4b5563" text-anchor="middle">grey</text>
+<rect x="154" y="92" width="96" height="64" fill="#4b5563"/><rect x="154" y="92" width="96" height="24" fill="#000000"/><path d="M162 156 Q198 130 208 116 L216 116 Q220 134 240 156 Z" fill="#6b7280"/><rect x="204" y="132" width="10" height="10" fill="#9ca3af"/><rect x="154" y="92" width="96" height="64" fill="none" stroke="#6b7280"/>
+<text x="202" y="174" font-size="14" fill="#4b5563" text-anchor="middle">depth</text>
+<rect x="260" y="92" width="96" height="64" fill="#8b7f7a"/><rect x="260" y="92" width="96" height="24" fill="#7f7f7f"/><path d="M268 156 Q304 130 314 116 L322 116 Q326 134 346 156 Z" fill="#808080"/><rect x="310" y="132" width="10" height="10" fill="#e08a5a"/><rect x="260" y="92" width="96" height="64" fill="none" stroke="#6b7280"/>
+<text x="308" y="174" font-size="14" fill="#4b5563" text-anchor="middle">redness</text>
+<rect x="366" y="92" width="96" height="64" fill="#74786e"/><rect x="366" y="92" width="96" height="24" fill="#93a5c4"/><path d="M374 156 Q410 130 420 116 L428 116 Q432 134 452 156 Z" fill="#808080"/><rect x="416" y="132" width="10" height="10" fill="#5a6fc0"/><rect x="366" y="92" width="96" height="64" fill="none" stroke="#6b7280"/>
+<text x="414" y="174" font-size="14" fill="#4b5563" text-anchor="middle">blueness</text>
+<rect x="520" y="52" width="450" height="484" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+<text x="538" y="78" font-size="16" fill="#1f2937" text-anchor="start" font-weight="600">What the screen and controls tell a player</text>
+<text x="538" y="99" font-size="14" fill="#4b5563" text-anchor="start">35 numbers</text>
+<rect x="538" y="121" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="142" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">1</text>
+<text x="588" y="133" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Place</text>
+<text x="588" y="152" font-size="14" fill="#4b5563" text-anchor="start">0 = first, 1 = last</text>
+<rect x="538" y="171" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="192" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">11</text>
+<text x="588" y="183" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Powerup held</text>
+<text x="588" y="202" font-size="14" fill="#4b5563" text-anchor="start">one switch per kind</text>
+<rect x="538" y="221" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="242" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">6</text>
+<text x="588" y="233" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Attachment</text>
+<text x="588" y="252" font-size="14" fill="#4b5563" text-anchor="start">bomb, parachute, anvil ... or nothing</text>
+<rect x="538" y="271" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="292" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">3</text>
+<text x="588" y="283" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Speed</text>
+<text x="588" y="302" font-size="14" fill="#4b5563" text-anchor="start">forward, sideways, change since last time</text>
+<rect x="538" y="321" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="342" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">6</text>
+<text x="588" y="333" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Last action</text>
+<text x="588" y="352" font-size="14" fill="#4b5563" text-anchor="start">what it pressed 0.09 s ago</text>
+<rect x="538" y="371" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="392" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">4</text>
+<text x="588" y="383" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Status</text>
+<text x="588" y="402" font-size="14" fill="#4b5563" text-anchor="start">powerups left, bomb timer, shield, in the air</text>
+<rect x="538" y="421" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="442" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">2</text>
+<text x="588" y="433" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Drift and rescue</text>
+<text x="588" y="452" font-size="14" fill="#4b5563" text-anchor="start">drift time so far, being rescued or not</text>
+<rect x="538" y="471" width="36" height="32" rx="6" fill="#fff" stroke="#b45309"/>
+<text x="556" y="492" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">2</text>
+<text x="588" y="483" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Nearest rival ahead</text>
+<text x="588" y="502" font-size="14" fill="#4b5563" text-anchor="start">how near, and on which side</text>
+<text x="30" y="232" font-size="16" fill="#4b5563" text-anchor="start" font-weight="600">2  ENCODER (frozen)</text>
+<rect x="30" y="246" width="215" height="104" rx="10" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="46" y="271" font-size="16" fill="#1f2937" text-anchor="start" font-weight="600">Road CNN</text>
+<text x="46" y="293" font-size="14" fill="#4b5563" text-anchor="start">grey + depth</text>
+<text x="46" y="313" font-size="14" fill="#4b5563" text-anchor="start">5 conv layers, 6 x 9 cells</text>
+<text x="46" y="333" font-size="14" fill="#4b5563" text-anchor="start">778k weights</text>
+<rect x="265" y="246" width="215" height="104" rx="10" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="281" y="271" font-size="16" fill="#1f2937" text-anchor="start" font-weight="600">Item CNN</text>
+<text x="281" y="293" font-size="14" fill="#4b5563" text-anchor="start">all four layers</text>
+<text x="281" y="313" font-size="14" fill="#4b5563" text-anchor="start">6 conv layers, 24 x 36 cells</text>
+<text x="281" y="333" font-size="14" fill="#4b5563" text-anchor="start">114k weights</text>
+<polyline points="222,198 222,243" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="372,198 372,243" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<rect x="30" y="392" width="108" height="144" rx="10" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+<text x="42" y="420" font-size="20" fill="#0f766e" text-anchor="start" font-weight="600">64</text>
+<text x="42" y="440" font-size="14.5" fill="#1f2937" text-anchor="start" font-weight="600">features</text>
+<text x="42" y="461" font-size="13.5" fill="#4b5563" text-anchor="start">own notes,</text>
+<text x="42" y="479" font-size="13.5" fill="#4b5563" text-anchor="start">no fixed</text>
+<text x="42" y="497" font-size="13.5" fill="#4b5563" text-anchor="start">meaning</text>
+<rect x="162" y="392" width="152" height="144" rx="10" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+<text x="174" y="420" font-size="20" fill="#0f766e" text-anchor="start" font-weight="600">15</text>
+<text x="174" y="440" font-size="14.5" fill="#1f2937" text-anchor="start" font-weight="600">road answers</text>
+<text x="174" y="461" font-size="13.5" fill="#4b5563" text-anchor="start">where the road is at</text>
+<text x="174" y="479" font-size="13.5" fill="#4b5563" text-anchor="start">5, 10, 20, 30, 40 m;</text>
+<text x="174" y="497" font-size="13.5" fill="#4b5563" text-anchor="start">offset, angle, width,</text>
+<text x="174" y="515" font-size="13.5" fill="#4b5563" text-anchor="start">on the road?</text>
+<rect x="326" y="392" width="154" height="144" rx="10" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+<text x="338" y="420" font-size="20" fill="#0f766e" text-anchor="start" font-weight="600">12</text>
+<text x="338" y="440" font-size="14.5" fill="#1f2937" text-anchor="start" font-weight="600">item answers</text>
+<text x="338" y="461" font-size="13.5" fill="#4b5563" text-anchor="start">nearest box, nitro,</text>
+<text x="338" y="479" font-size="13.5" fill="#4b5563" text-anchor="start">banana and rival:</text>
+<text x="338" y="497" font-size="13.5" fill="#4b5563" text-anchor="start">how sure, where,</text>
+<text x="338" y="515" font-size="13.5" fill="#4b5563" text-anchor="start">how near</text>
+<polyline points="79,350 79,389" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="138,414 159,414" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="392,350 392,389" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="255,536 255,597" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="745,536 745,575 884,575 884,597" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<text x="270" y="566" font-size="14.5" fill="#4b5563" text-anchor="start">91 per frame, this frame and the last one</text>
+<text x="30" y="590" font-size="16" fill="#4b5563" text-anchor="start" font-weight="600">3  OBSERVATION</text>
+<rect x="30" y="600" width="788" height="46" rx="6" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.5"/>
+<rect x="818" y="600" width="152" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+<text x="424.0" y="629" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">2 x 91 = 182 from the encoder</text>
+<text x="894.0" y="629" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">35</text>
+<text x="30" y="668" font-size="14.5" fill="#4b5563" text-anchor="start">217 numbers</text>
+<text x="30" y="708" font-size="16" fill="#4b5563" text-anchor="start" font-weight="600">4  POLICY, trained with PPO (322k weights)</text>
+<rect x="30" y="722" width="520" height="128" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="48" y="748" font-size="16" fill="#1f2937" text-anchor="start" font-weight="600">Actor</text>
+<text x="48" y="768" font-size="14" fill="#4b5563" text-anchor="start">decides what to press; its memory is wiped at every new race</text>
+<rect x="48.0" y="784" width="148.0" height="50" rx="6" fill="#ffffff" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="122.0" y="805" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">Linear</text>
+<text x="122.0" y="824" font-size="14" fill="#4b5563" text-anchor="middle">128</text>
+<polyline points="196.0,809 213.0,809" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<rect x="216.0" y="784" width="148.0" height="50" rx="6" fill="#ffffff" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="290.0" y="805" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">GRU memory</text>
+<text x="290.0" y="824" font-size="14" fill="#4b5563" text-anchor="middle">128</text>
+<polyline points="364.0,809 381.0,809" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<rect x="384.0" y="784" width="148.0" height="50" rx="6" fill="#ffffff" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="458.0" y="805" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">Linear</text>
+<text x="458.0" y="824" font-size="14" fill="#4b5563" text-anchor="middle">128</text>
+<rect x="580" y="722" width="390" height="128" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.5"/>
+<text x="598" y="748" font-size="16" fill="#1f2937" text-anchor="start" font-weight="600">Critic</text>
+<text x="598" y="768" font-size="14" fill="#4b5563" text-anchor="start">only used in training</text>
+<rect x="598.0" y="784" width="104.66666666666667" height="50" rx="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>
+<text x="650.3333333333334" y="805" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">Linear</text>
+<text x="650.3333333333334" y="824" font-size="14" fill="#4b5563" text-anchor="middle">128</text>
+<polyline points="702.6666666666666,809 719.6666666666666,809" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<rect x="722.6666666666666" y="784" width="104.66666666666667" height="50" rx="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>
+<text x="775.0" y="805" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">GRU memory</text>
+<text x="775.0" y="824" font-size="14" fill="#4b5563" text-anchor="middle">128</text>
+<polyline points="827.3333333333333,809 844.3333333333333,809" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<rect x="847.3333333333334" y="784" width="104.66666666666667" height="50" rx="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>
+<text x="899.6666666666667" y="805" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">Linear</text>
+<text x="899.6666666666667" y="824" font-size="14" fill="#4b5563" text-anchor="middle">128</text>
+<polyline points="480,646 480,719" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="775,646 775,719" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<text x="30" y="888" font-size="16" fill="#4b5563" text-anchor="start" font-weight="600">5  OUTPUTS, one choice from each group</text>
+<rect x="30" y="902" width="94" height="98" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="77.0" y="924" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Drive</text>
+<text x="77.0" y="946" font-size="14" fill="#4b5563" text-anchor="middle">brake</text>
+<text x="77.0" y="965" font-size="14" fill="#4b5563" text-anchor="middle">coast</text>
+<text x="77.0" y="984" font-size="14" fill="#4b5563" text-anchor="middle">accelerate</text>
+<rect x="134" y="902" width="94" height="98" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="181.0" y="924" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Steer</text>
+<text x="181.0" y="946" font-size="14" fill="#4b5563" text-anchor="middle">left</text>
+<text x="181.0" y="965" font-size="14" fill="#4b5563" text-anchor="middle">straight</text>
+<text x="181.0" y="984" font-size="14" fill="#4b5563" text-anchor="middle">right</text>
+<rect x="238" y="902" width="70" height="98" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="273.0" y="924" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Fire</text>
+<text x="273.0" y="946" font-size="14" fill="#4b5563" text-anchor="middle">no</text>
+<text x="273.0" y="965" font-size="14" fill="#4b5563" text-anchor="middle">yes</text>
+<rect x="318" y="902" width="70" height="98" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="353.0" y="924" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Drift</text>
+<text x="353.0" y="946" font-size="14" fill="#4b5563" text-anchor="middle">no</text>
+<text x="353.0" y="965" font-size="14" fill="#4b5563" text-anchor="middle">yes</text>
+<rect x="398" y="902" width="70" height="98" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="433.0" y="924" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Nitro</text>
+<text x="433.0" y="946" font-size="14" fill="#4b5563" text-anchor="middle">no</text>
+<text x="433.0" y="965" font-size="14" fill="#4b5563" text-anchor="middle">yes</text>
+<rect x="478" y="902" width="72" height="98" rx="10" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="514.0" y="924" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Rescue</text>
+<text x="514.0" y="946" font-size="14" fill="#4b5563" text-anchor="middle">no</text>
+<text x="514.0" y="965" font-size="14" fill="#4b5563" text-anchor="middle">yes</text>
+<polyline points="420,850 420,899" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<polyline points="775,850 775,899" fill="none" stroke="#6b7280" stroke-width="2" marker-end="url(#a)"/>
+<rect x="580" y="902" width="390" height="98" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.5"/>
+<text x="598" y="926" font-size="15" fill="#1f2937" text-anchor="start" font-weight="600">Value: one number</text>
+<text x="598" y="949" font-size="14" fill="#4b5563" text-anchor="start">how much reward it expects from here on;</text>
+<text x="598" y="969" font-size="14" fill="#4b5563" text-anchor="start">PPO compares it with what really happened</text>
+<text x="30" y="1026" font-size="14" fill="#4b5563" text-anchor="start">Each choice is held for 2 game steps (0.09 s). Drift is held for at least 1.08 s; rescue then waits 3 s.</text>
+</svg>

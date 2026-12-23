@@ -21,22 +21,16 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 | **V1.1** ([`v1.1.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.1.0)) | Only what a player knows as input. Simpler reward: no pay for pressing buttons. Two tracks held out for good. A full log per run, `compare.py`. | Finishes no lap: the VAE does not tell it where the road goes |
 | **V1.2** ([`v1.2.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.2.0)) | Road encoder instead of the VAE. Actor and critic get a short memory (GRU). 2 frames instead of 5. | Best on forward laps, from the picture alone |
 | **V1.3** ([`v1.3.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.3.0)) | Starts from V1.2. Practice starts at items, +2 for hitting a rival, reversed tracks, 6.8 s instead of 2.3 s to get back on the road. | Level with V1.2 |
+| **between V1.3 and V1.4** | Progress measured from the kart's position ([`0838450`](https://github.com/notjedi/tuxkart-ai/commit/0838450)), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth ([`b3b00bd`](https://github.com/notjedi/tuxkart-ai/commit/b3b00bd)). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
 | **V1.4** ([`v1.4.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.4.0)) | Encoder only, no new policy yet. It also spots boxes, nitro, bananas and rivals, from grey + depth + colour. Fixed share of rare scenes in every training batch. | Finds 99% of close boxes and 82% of close bananas on held-out tracks; road reading no worse |
 | **V1.5** ([`v1.5.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.5.0)) | New policy on the V1.4 encoder, trained from scratch. Rescue button, drifts that last long enough for the boost, what the screen shows as inputs, rewards for bananas, nitro and passing the bomb on, a fixed share of practice starts. | Finishes 157 of 180 laps on the training tracks (V1.3: 104) and 17 of 20 forward on tracks it never saw. First to win often |
-| **between V1.3 and V1.4** | Progress measured from the kart's position ([`0838450`](https://github.com/notjedi/tuxkart-ai/commit/0838450)), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth ([`b3b00bd`](https://github.com/notjedi/tuxkart-ai/commit/b3b00bd)). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
 
 Each version is a git tag: `git checkout v1.2.0` gives the code that trained it. The VAE and the policy
 without memory are gone from the current code; V1 and V1.1 models need their own tag.
 
 ## Architecture (V1.5)
 
-```
-grey, depth, colour 144x96 ──► encoder (frozen) ──► 91 ─► last 2 frames (182) ─┐
-                                                                               ├─► obs (217)
-what a player knows (35) ──────────────────────────────────────────────────────┘      │
-                                       actor: 128 ─► GRU memory 128 ─► 6 action heads ◄┤
-                                       critic: 128 ─► GRU memory 128 ─► value V(s)  ◄──┘
-```
+![V1.5 architecture: inputs, encoder, observation, policy, outputs](assets/architecture_v1.5.svg)
 
 - **Road encoder** (`src/road.py`, 0.8M params): a small CNN trained to answer "where does the road
   go?" from one frame: road points 5 to 40 m ahead, offset, heading, width, on the road or not.
@@ -55,12 +49,6 @@ what a player knows (35) ──────────────────�
 
 ### The V1.4 encoder
 
-```
-grey, depth ─────────► road CNN (as before) ─► 6 x 9 cells ─► 64 features ─► 15 road answers ─┐
-                                                                                              ├─► 91 per frame
-grey, depth, colour ─► item CNN (new) ─► 24 x 36 cells ─► nearest box, nitro, banana, rival ──┘
-```
-
 - **Item CNN** (`ItemFinder`, 0.1M params): asks of every cell "is one here, and how near?". The policy gets
   the nearest one of each kind: how sure, left or right, how near (4 x 3 numbers). The game's instance map
   labels the training frames and is never an input. The two CNNs share no layers.
@@ -69,24 +57,7 @@ grey, depth, colour ─► item CNN (new) ─► 24 x 36 cells ─► nearest bo
 - **Every training batch has a fixed mix**: sharp turns 25%, boxes and nitro 20%, bananas 20%, rivals within
   20 m 15%, off the road or backwards 10%, normal driving 10%.
 - **Calibration**: the raw confidence is too high, so it is corrected on 4 tracks left out of a second training.
-
-On 4,000 frames of the two held-out tracks, with random starts and bad angles (harder than the frames
-behind the 94% above, which are not comparable):
-
-| Encoder | Sharp turns, right side | Error 20 m ahead, in turns |
-|---|---|---|
-| grey (V1.2, V1.3) | 78% | 9.0 m |
-| grey + depth | 86% | 6.4 m |
-| V1.4 | 88% | 6.1 m |
-
-| V1.4 on held-out tracks | Found within 15 m | Reported when there is none |
-|---|---|---|
-| box | 99% | 4% |
-| nitro | 93% | 17% |
-| banana, gum | 82% | 32% |
-| rival | 92% | 17% |
-
-Bananas are the weak spot: 99% found on `candela_city`, 68% on `xr591`.
+- How well it does on tracks it never saw is under [Results](#encoder).
 
 ### Inputs
 
@@ -108,10 +79,38 @@ picture (blanking the frames changed nothing), so V1.1 removed them.
 
 V1.2 and V1.3 had 2 x 79 encoder values, 5 previous actions and none of the last three rows.
 
+The 91 encoder numbers of one frame. Right is positive, left is negative:
+
+| Numbers | Size | What they mean | Example |
+|---|---|---|---|
+| road ahead, sideways | 5 | how far to the side the middle of the road is 5, 10, 20, 30 and 40 m along it, divided by that distance | -0.07 at 20 m = 1.4 m to the left |
+| road ahead, forward | 5 | the same points, how far in front | 1 = straight ahead, much less = a sharp bend |
+| offset | 1 | where the kart is across the road | 0 = middle, 1 = right edge |
+| heading | 2 | sine and cosine of the angle between kart and road | (0, 1) = along the road, cosine below 0 = backwards |
+| half width | 1 | half the road's width, in metres / 10 | 0.6 = a 12 m wide road |
+| on the road | 1 | on it or not | 1 = on, 0 = off |
+| box, nitro, banana, rival: sure | 4 | chance that there is one within 40 m | 0.9 = almost certain |
+| the same four: where | 4 | place in the picture of the nearest one, times that chance | -1 = left edge, 1 = right edge |
+| the same four: how near | 4 | 1 - distance / 40 m, times that chance | 0.75 = 10 m away, if certain |
+| features | 64 | what the road CNN found useful; no fixed meaning | - |
+
 ### Outputs
 
-Six independent categorical heads: drive (brake / coast / accelerate), steer (left / straight /
-right), fire (2), drift (2), nitro (2), rescue (2). Each decision is held for 2 sim steps (0.09 s).
+Six independent choices, one from each group. Each decision is held for 2 sim steps (0.09 s).
+
+| Output | Choices | What it does |
+|---|---|---|
+| drive | brake, coast, accelerate | brake also reverses once the kart stands still |
+| steer | left, straight, right | always full steering; gentle turns come from switching quickly |
+| fire | no, yes | uses the powerup it holds |
+| drift | no, yes | slides through a turn and earns a speed boost |
+| nitro | no, yes | burns collected nitro |
+| rescue | no, yes | calls the bird that puts the kart back on the road |
+
+The network gives a probability for every choice. Training draws from them, so it keeps trying things;
+`demo.py` and `eval.py` take the most likely one. The critic's single number, the reward it expects from here
+on, is only used in training.
+
 Two buttons do something over time (`src/buttons.py`):
 
 - **Drift**: chosen once in a turn above 10 m/s, it is held for at least 1.08 s, then for as long as it stays
@@ -195,7 +194,10 @@ training tracks and 10 on each held-out track.
 - V1.5 drifts about 8 times a lap (V1.3 never held one long enough) and calls the rescue bird about 1.5 times.
 - V1.5 changed many things at once and trained longer, so the gain cannot be pinned on one of them. After
   0.5M decisions, before it drifted, it already finished 140 of 180.
-- Still weak: `fortmagma` and `volcano_island` forward, `stk_enterprise`, and unseen tracks reversed.
+- Counting each direction as its own track, V1.5 finishes at least one lap on 37 of 40 (V1.3: 28) and every lap on 26.
+  It never finishes these three, and fails at about the same spot almost every time: `fortmagma` forward (80-82% of the lap,
+  going backwards), `volcano_island` forward (71-76%, stuck or off the road) and `xr591` reversed (mostly 48-51%, going backwards).
+- Also weak: `stk_enterprise` both ways and `candela_city` reversed.
 - The score is the last checkpoint, `ppo-latest.pth`. `ppo-best.pth` is only replaced by a higher score on 12
   laps, and it got all 12 after 0.5M decisions. The choice was made on training tracks.
 
@@ -227,48 +229,85 @@ training tracks and 10 on each held-out track.
 
 </details>
 
-### V1 runs
+### Encoder
 
-![training curves](assets/training_curves.png)
+On 4,000 frames of the two held-out tracks, with random starts and bad angles (harder than the frames
+behind the 94% above, which are not comparable):
 
-*Each run warm-starts from the one before it.*
+| Encoder | Sharp turns, right side | Error 20 m ahead, in turns |
+|---|---|---|
+| grey (V1.2, V1.3) | 78% | 9.0 m |
+| grey + depth | 86% | 6.4 m |
+| V1.4 | 88% | 6.1 m |
 
-| Run | Tracks | Decisions | Laps finished (deterministic eval) |
-|---|---|---|---|
-| lighthouse | 1 | 2M | lighthouse 2/3 (46–48 s) |
-| 6 tracks | 6, one track per env | 4M | 14/18 on its tracks; 11/42 on 14 unseen (lighthouse only: 3/42) |
-| 16 tracks | 16, 4 episodes per drawn track | 8M | 28/48 on its tracks; 10/20 on 4 held-out tracks |
+| V1.4 on held-out tracks | Found within 15 m | Reported when there is none |
+|---|---|---|
+| box | 99% | 4% |
+| nitro | 93% | 17% |
+| banana, gum | 82% | 32% |
+| rival | 92% | 17% |
 
-More tracks give better generalization up to a point. After that the frozen VAE + MLP levels off
-around 0.7 lap progress. stk_enterprise, minigolf and xr591 are still hard.
+Bananas are the weak spot: 99% found on `candela_city`, 68% on `xr591`.
 
 ## Usage
 
-Python 3.10. `requirements.txt` lists the packages and how to get gym 0.21 to install. The macOS arm64
-build of pystk may fail to import with a missing `_png_init_filter_functions_neon`: it needs a stub
-library that defines that symbol.
+### Install
+
+Needs Python 3.10 and [Git LFS](https://git-lfs.com), which holds the two trained models. Without LFS a clone
+only gets small placeholder files and the demo cannot load them.
+
+```bash
+git lfs install
+git clone https://github.com/notjedi/tuxkart-ai && cd tuxkart-ai
+python3.10 -m venv .venv && source .venv/bin/activate
+pip install "pip<24.1" setuptools==65.5.0 wheel==0.38.4    # gym 0.21 needs these older ones
+pip install -r requirements.txt --no-build-isolation
+```
+
+The macOS arm64 build of pystk may fail to import with a missing `_png_init_filter_functions_neon`: it
+needs a stub library that defines that symbol.
+
+### Watch it race, or race yourself
 
 The trained V1.5 models are in the repo: `models/driving-v1.5.pth` (policy) and `models/road-items.pth`
-(encoder). To watch them race:
+(encoder, found by itself). Run everything from the repo's folder.
 
 ```bash
 python demo.py --model_path models/driving-v1.5.pth --track hacienda
+python play.py --track lighthouse                     # drive a kart yourself
 ```
 
-Everything else:
+### Test
 
 ```bash
-python train_road.py --collect                        # label frames on the training tracks
-python train_road.py --val_tracks hacienda zengarden snowmountain scotland --out models/road-items-val.pth
-python train_road.py --out models/road-items.pth --calibration models/road-items-val.pth
-python train.py --run_name v1.5 --quality ld --pin_tracks --num_envs 18 --reverse random --stick_episodes 10 --total_steps 8000000
-python eval.py --model_path runs/v1.5/ppo-latest.pth --laps 5 --held_out_laps 10 --video
-python compare.py runs/v1.5 runs/other                # side by side, per track
-python demo.py --model_path runs/v1.5/ppo-latest.pth --track lighthouse
-python play.py --track lighthouse                     # drive a kart yourself
-tensorboard --logdir runs
+python eval.py --model_path models/driving-v1.5.pth --laps 5 --held_out_laps 10 --out_dir runs/v1.5-forward
+python eval.py --model_path models/driving-v1.5.pth --laps 5 --held_out_laps 10 --reverse true --out_dir runs/v1.5-reversed
+python compare.py runs/v1.5-forward runs/other        # side by side, per track
 pytest -m "not slow"                                  # add the slow tests with plain `pytest`
 ```
+
+Give each direction its own `--out_dir`: a second test in the same folder replaces the first one's scores.
+Add `--video` to `eval.py` to record laps on the held-out tracks.
+
+### Train
+
+The encoder first, then the policy on top of it:
+
+```bash
+# 1. label frames on the training tracks
+python train_road.py --collect
+# 2. an encoder with 4 tracks left out, to correct the confidence of the real one
+python train_road.py --val_tracks hacienda zengarden snowmountain scotland --out models/road-items-val.pth
+# 3. the real encoder
+python train_road.py --out models/road-items.pth --calibration models/road-items-val.pth
+# 4. the policy
+python train.py --run_name v1.5 --quality ld --pin_tracks --num_envs 18 --reverse random --stick_episodes 10 --total_steps 8000000
+# watch the training
+tensorboard --logdir runs
+```
+
+Step 3 replaces the encoder in the repo, and `driving-v1.5.pth` only runs with the one it was trained on. Use
+another `--out`, and pass it to `train.py` as `--encoder_path`, to keep both.
 
 A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, commit),
 `episodes.jsonl`, `updates.jsonl`, `evals.jsonl`, `final.jsonl`, `videos/`, `tb/` and checkpoints.
@@ -295,12 +334,18 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
       sample from the dist but totally random steps and have the model recover from that - so as to see
       how the model recovers from that state?
 - [ ] V2: end-to-end CNN policy instead of the frozen VAE
-- [ ] V2: try pystk's other frames (depth, instance / semantic) as inputs
+- [x] V2: try pystk's other frames (depth, instance / semantic) as inputs (depth is an input since V1.4; the
+      instance map only labels training frames)
+- [ ] V2: let the kart look back
+- [ ] V2: pictures twice the size (288x192) for the encoder
+- [ ] encoder: rescale the road answers and make small misses count; a gentle bend is now as small as the usual error
+- [ ] `ppo-best.pth`: score place or lap time too; finishing 12 laps is too easy, so it froze after 0.5M decisions
+- [ ] find out what goes wrong at the three spots V1.5 never gets past
 
 ## Observations:
 
 * Half Precision doesn't work
-* Training on RGB image absolutely does nothing
+* Training on RGB image absolutely does nothing (with the VAE; for spotting small items colour helps a lot, see below)
 * A frozen VAE + MLP learns one track fast (laps finished after ~300k decisions) but plateaus across
   many tracks
 * Off-track counting must be consecutive: a running total ends every episode at the first few corner
