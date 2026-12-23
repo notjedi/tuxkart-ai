@@ -282,6 +282,7 @@ The trained V1.5 models are in the repo: `models/driving-v1.5.pth` (policy) and 
 python demo.py --model_path models/driving-v1.5.pth --track hacienda
 python play.py --track lighthouse                     # drive a kart yourself
 python play.py --track lighthouse --difficulty 2
+python play.py --random                               # any track, in either direction
 ```
 
 To let openpilot steer instead, see [Openpilot](#openpilot).

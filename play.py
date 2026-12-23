@@ -2,6 +2,7 @@
 
     python play.py                       # lighthouse, 4 AI rivals, 1 lap
     python play.py --track hacienda --laps 3 --karts 8 --difficulty 2
+    python play.py --random              # any track, in either direction
 
 WASD or arrows: drive.  Space: fire.  Shift: drift.  N: nitro.  B: rescue (put back on the track).
 R: restart.  M: map on or off.  V: other style.  G: gaps to the kart ahead,
@@ -15,6 +16,7 @@ The game runs in its own process: two OpenGL windows in one process crash.
 """
 import argparse
 import multiprocessing as mp
+import random
 from multiprocessing.shared_memory import SharedMemory
 
 import numpy as np
@@ -32,7 +34,7 @@ MAP_SIZE = 170  # pixels, the longer side
 KEYS_SHOWN = 5  # seconds the keys stay on screen after a race starts
 
 
-def parse_args():
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--track", default="lighthouse", choices=STK.TRACKS)
     p.add_argument("--kart", default="tux", choices=STK.KARTS)
@@ -40,12 +42,16 @@ def parse_args():
     p.add_argument("--laps", type=int, default=1)
     p.add_argument("--difficulty", type=int, default=1, choices=(0, 1, 2), help="AI skill")
     p.add_argument("--reverse", action="store_true", help="drive the track backwards")
+    p.add_argument("--random", action="store_true", help="any track in either direction, instead of --track and --reverse")
     p.add_argument("--quality", default="hd", choices=("hd", "sd", "ld"))
     p.add_argument("--style", default="tower", choices=list(STYLES), help="look of the overlay")
     p.add_argument("--fps", type=int, default=FPS, help="lower it if the race feels like slow motion")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
-    return p.parse_args()
+    args = p.parse_args(argv)
+    if args.random:
+        args.track, args.reverse = random.choice(STK.TRACKS), random.random() < 0.5
+    return args
 
 
 def read_keys() -> dict:
@@ -123,6 +129,8 @@ def run_game(args, pipe, memory_name):
 
 def main():
     args = parse_args()
+    race = args.track + (" reversed" if args.reverse else "")
+    print("Track:", race)
     memory = SharedMemory(create=True, size=args.width * args.height * 3)
     context = mp.get_context("spawn")
     pipe, child_pipe = context.Pipe()
@@ -132,7 +140,7 @@ def main():
 
     rl.SetTraceLogLevel(rl.LOG_WARNING)
     rl.SetConfigFlags(rl.FLAG_MSAA_4X_HINT)  # smooth lines on the map
-    rl.InitWindow(args.width, args.height, f"play: {args.track}".encode())
+    rl.InitWindow(args.width, args.height, f"play: {race}".encode())
     rl.SetTargetFPS(args.fps)
     image = rl.GenImageColor(args.width, args.height, rl.BLACK)
     rl.ImageFormat(rl.ffi.addressof(image), rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
