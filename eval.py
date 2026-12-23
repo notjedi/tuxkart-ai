@@ -25,10 +25,12 @@ def parse_args(argv=None):
     p.add_argument("--kart", type=str, choices=STK.KARTS, default="tux")
     p.add_argument("--reverse", type=parse_reverse, default=False, help="true, false or random")
     p.add_argument("--num_karts", type=int, default=5)
+    p.add_argument("--difficulty", type=int, nargs="+", choices=(0, 1, 2), default=[1], help="each gets --laps laps")
     p.add_argument("--quality", type=str, choices=list(STK.GRAPHICS), default=STK.DEFAULT_QUALITY)
     p.add_argument("--max_steps", type=int, default=4000, help="sim steps per lap (2 per decision)")
     p.add_argument("--laps", type=int, default=5, help="laps per training track")
-    p.add_argument("--held_out_laps", type=int, default=None, help="laps per held-out track (default: --laps)")
+    p.add_argument("--held_out_laps", type=int, default=None,
+                   help="laps per held-out track (default: --laps; 0 leaves them out)")
     p.add_argument("--envs", type=int, default=10, help="tracks raced at the same time")
     p.add_argument("--stochastic", action="store_true", help="sample actions instead of the mode")
     p.add_argument("--video", action="store_true", help="also record one lap of each held-out track asked for")
@@ -48,10 +50,11 @@ def main(args):
 
     race_args = {"kart": args.kart, "reverse": args.reverse, "num_karts": args.num_karts}
     groups = [
-        ([t for t in args.track if t in STK.HELD_OUT], args.held_out_laps or args.laps),
+        ([t for t in args.track if t in STK.HELD_OUT], args.laps if args.held_out_laps is None else args.held_out_laps),
         ([t for t in args.track if t not in STK.HELD_OUT], args.laps),
     ]
     for tracks, laps in groups:
+        tracks = [(t, d) for d in args.difficulty for t in tracks] if laps else []
         for start in range(0, len(tracks), args.envs):
             venv = make_eval_venv(tracks[start : start + args.envs], race_args, args.quality, args.max_steps, encoder.detail)
             try:

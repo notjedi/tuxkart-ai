@@ -28,6 +28,7 @@ from src.features import (
 )
 from src.geometry import TrackGeometry
 from src.items import BoxRows, ItemEvents, NitroTank, kind_of, rival_ahead
+from src.sectors import SectorClock, targets
 from src.starts import choose, find_places, go
 from src.utils import STK
 
@@ -101,6 +102,7 @@ class STKAgent:
         self.hits = HitDetector()
         self.new_hits = 0
         self.draw = True  # False: nobody looks at the picture of the next sim step
+        self.difficulties = None  # share of races per difficulty, see `set_difficulties`
         self.broken = False  # the game lost a kart: its position is not a number any more
         self.last_info = None
         self.image = np.zeros(self.frame_shape, np.uint8)
@@ -301,9 +303,16 @@ class STKAgent:
         for _ in range(5):
             self._advance()
 
+    def set_difficulties(self, shares):
+        """From the next episode on, draw the difficulty of each new race: `shares` of 0, 1, 2 (None = as in race_args)."""
+        self.difficulties, self.fixed_race = shares, shares is None and is_fixed_race(self.race_args)
+        self._restarts_left = 0
+
     def _start_new_race(self):
         self.stop_race()
         self.config = STK.get_race_config(**self.race_args)
+        if self.difficulties is not None:
+            self.config.difficulty = int(np.random.choice(len(self.difficulties), p=self.difficulties))
         self.ai_controlled = (
             self.config.players[0].controller == pystk.PlayerConfig.Controller.AI_CONTROL
         )
@@ -376,6 +385,8 @@ class STKAgent:
             "num_karts": self.num_karts,
             "overall_distance": distance,
             "distance_down_track": float(kart.distance_down_track),
+            "time": float(self.state.time),
+            "difficulty": int(self.config.difficulty),
             "track_length": self.track_length,
             "race_length": self.config.laps * self.track_length,
             "progress": lap_progress(
@@ -413,6 +424,7 @@ class STKEnv(gym.Env):
         self.agent = agent
         self.observation_space = Box(0, 255, agent.frame_shape, np.uint8)
         self.action_space = MultiDiscrete(list(ACTION_SPACE))
+        self.set_difficulties = agent.set_difficulties
 
     def step(self, action):
         if action is not None:
@@ -441,8 +453,9 @@ class STKReward(gym.Wrapper):
     The reward says "get round fast and beat the others": metres driven minus a time cost,
     places won or lost, a finish bonus by place, and a bonus when an item we fired really hits a
     rival or our bomb ends up on one. Firing costs a little, so only a hit is worth it. Taking boxes and nitro,
-    burning nitro and drifts that end in a boost earn a little; pressing the buttons for nothing does not. Track geometry is used here for scoring only;
-    the policy never sees it.
+    burning nitro and drifts that end in a boost earn a little; pressing the buttons for nothing does not.
+    Each tenth of the lap (a sector, see `src.sectors`) pays more the closer its time is to the target.
+    Track geometry is used here for scoring only; the policy never sees it.
 
     Counters are in sim steps (SkipFrame wraps this, so 2 sim steps = 1 decision).
     Sets `info["terminal"]` (finish or early end) and `info["truncated"]` (step cap), and
@@ -458,13 +471,13 @@ class STKReward(gym.Wrapper):
     SHOT = -0.3  # cake, bowling ball, parachute or anvil fired
     PASS_BOMB = 2.0  # our bomb went over to a rival
     BANANA = -1.0  # also gum
-    BOX = 0.6
-    MISSED_BOX = -0.2  # per row of boxes driven past, see `BoxRows`
+    BOX = 1.0  # at full strength for the whole training: a reward that faded out taught V1.5 to ignore boxes it saw
+    MISSED_BOX = -0.5  # per row of boxes driven past, see `BoxRows`
     NITRO = 0.4
     BURN = 0.009  # per sim step in which nitro burns: 0.2 for a small can
     EMPTY_NITRO = -0.002  # per sim step of pressing it on an empty tank
-    BOOST = {1: 0.2, 2: 0.7}  # a drift that ends with the short or the long boost
-    BOOST_METRES = 8.0  # of new ground during that drift: circles do not count
+    BOOST = {1: 0.1, 2: 1.0}  # a drift that ends with the short or the long boost: three short ones must not pay like a long one
+    BOOST_METRES = {1: 8.0, 2: 24.0}  # of new ground during that drift: circles do not count
     AIR_RESCUE = -1.0  # calling the bird in the air above the road
     OFF_TRACK = -0.03
     BACKWARDS = -0.05
@@ -503,6 +516,7 @@ class STKReward(gym.Wrapper):
         self.action_counts = np.zeros(7)
         self.pickups = self.rescues_before = 0
         self.drift_from = None  # furthest point when the current drift began
+        self.clock = None
 
     def reset(self, **kwargs):
         self._reset_counters()
@@ -522,6 +536,12 @@ class STKReward(gym.Wrapper):
         if gain > 0:
             self.backward = 0  # back on new ground: only driving the wrong way without recovering ends an episode
         self.furthest = max(self.furthest, here)
+        if self.clock is None:
+            goal = targets(info["track"], info["reverse"], info["difficulty"]) if "difficulty" in info else None
+            self.clock = SectorClock(goal, info["track_length"], race=not info["practice"])
+        sector = self.clock.update(info.get("time", 0.0), self.furthest, info["finish_time"] if info["done"] else None)
+        if sector:
+            parts["sector"] = sector
         if self.place is None and info["overall_distance"] >= self.GRID_METRES:
             self.place = info["position"]  # on the grid everyone is tied
         if self.place is not None:
@@ -545,7 +565,7 @@ class STKReward(gym.Wrapper):
             parts["burn"] = self.BURN
         if info["empty_nitro"]:
             parts["empty_nitro"] = self.EMPTY_NITRO
-        if info["boost"] and info["on_track"] and self.furthest - self.drift_from >= self.BOOST_METRES:
+        if info["boost"] and info["on_track"] and self.furthest - self.drift_from >= self.BOOST_METRES[info["boost"]]:
             parts["boost"] = self.BOOST[info["boost"]]
         if info["drift_time"] == 0 or self.drift_from is None:
             self.drift_from = self.furthest
@@ -596,6 +616,8 @@ class STKReward(gym.Wrapper):
             "drifts": self.prev["drifts"],
             "rescues": self.prev["rescues"],
             "reward_parts": dict(self.parts),
+            "difficulty": self.prev.get("difficulty", 1),
+            "sectors": self.clock.ratios if self.clock else [],
             "mean_speed": self.speed_sum / self.steps,
             "off_track_share": self.off_track_steps / self.steps,
             "action_share": dict(zip(names, (self.action_counts / self.steps).tolist())),

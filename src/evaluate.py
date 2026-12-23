@@ -19,9 +19,10 @@ def split_of(track: str) -> str:
 
 
 def make_eval_venv(tracks: list, race_args: dict, quality: str, max_steps: int, detail: int = 1) -> SubprocVecEnv:
-    """One env per entry of `tracks` (repeat a track for more laps at once)."""
+    """One env per entry of `tracks` (repeat a track for more laps at once). An entry may be (track, difficulty)."""
+    races = [{"track": [t[0]], "difficulty": t[1]} if isinstance(t, tuple) else {"track": [t]} for t in tracks]
     return SubprocVecEnv(
-        [make_env(1000 + i, quality, {**race_args, "track": [t]}, max_steps, detail=detail) for i, t in enumerate(tracks)],
+        [make_env(1000 + i, quality, {**race_args, **race}, max_steps, detail=detail) for i, race in enumerate(races)],
         start_method="spawn",
     )
 

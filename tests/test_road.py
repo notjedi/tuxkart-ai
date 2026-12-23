@@ -169,6 +169,13 @@ def test_a_frame_belongs_to_its_rarest_group():
     assert (names[50:55] == "rival").all() and (names[55:60] == "normal").all()  # a far rival is nothing special
 
 
+def test_pictures_from_trouble_spots_count_as_sharp_turns():
+    trouble = np.zeros(100, bool)
+    trouble[[40, 90]] = True
+    names = np.array(list(GROUPS))[group_frames(frames_of_every_group(), trouble)]
+    assert names[90] == "sharp turn" and names[40] == "box or nitro" and names[91] == "normal"
+
+
 def test_batches_have_the_locked_mix():
     y = frames_of_every_group()
     batches = MixedBatches(y, np.array(["a"] * 13 + ["b"] * 87), 200, np.random.default_rng(0))

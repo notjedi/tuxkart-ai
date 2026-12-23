@@ -26,7 +26,6 @@ from src.road import (
     augment,
     calibrate,
     collect_track,
-    group_frames,
     item_loss,
     road_loss,
 )
@@ -37,19 +36,20 @@ ROOT = Path(__file__).absolute().parent
 
 
 def _collect_job(job):
-    track, reverse, frames, seed, out_dir = job
+    track, reverse, frames, seed, out_dir, trouble = job
     start = time.time()
-    data = collect_track(track, reverse, frames, seed)
+    data = collect_track(track, reverse, frames, seed, trouble=trouble)
     folder = out_dir / f"{track}_{'rev' if reverse else 'fwd'}"
     folder.mkdir(exist_ok=True)
-    for name in ("frames", "labels", "maps", "episodes", "along", "driver"):
+    for name in ("frames", "labels", "maps", "episodes", "along", "driver", "trouble"):
         np.save(folder / f"{name}.npy", data[name])
     return track, reverse, int(data["episodes"].max()) + 1, time.time() - start
 
 
-def collect(out_dir: Path, tracks: list, frames_per_direction: int, workers: int, seed: int):
+def collect(out_dir: Path, tracks: list, frames_per_direction: int, workers: int, seed: int, trouble: dict):
     out_dir.mkdir(parents=True, exist_ok=True)
-    jobs = [(t, rev, frames_per_direction, seed, out_dir) for t in tracks for rev in (False, True)]
+    jobs = [(t, rev, frames_per_direction, seed, out_dir, trouble.get(f"{t}_{'rev' if rev else 'fwd'}", []))
+            for t in tracks for rev in (False, True)]
     with mp.get_context("spawn").Pool(workers, maxtasksperchild=1) as pool:  # a fresh game per job
         for i, (track, reverse, episodes, secs) in enumerate(pool.imap_unordered(_collect_job, jobs, chunksize=1)):
             print(f"{i + 1}/{len(jobs)} {track} {'reverse' if reverse else 'forward'}: {episodes} episodes, {secs:.0f}s", flush=True)
@@ -75,14 +75,16 @@ class Frames:
 
 
 def load(data_dir: Path, tracks: list) -> tuple:
-    """(frames, labels, item maps, track name per frame) of both directions of `tracks`."""
+    """(frames, labels, item maps, track name per frame, from a trouble spot?) of both directions of `tracks`."""
     if set(tracks) & set(STK.HELD_OUT):
         raise ValueError("held-out tracks must not be used here")
     folders = [data_dir / f"{t}_{d}" for t in tracks for d in ("fwd", "rev")]
     labels = [np.load(f / "labels.npy") for f in folders]
     names = np.concatenate([[f.name[:-4]] * len(y) for f, y in zip(folders, labels)])
     maps = np.concatenate([np.load(f / "maps.npy") for f in folders])
-    return Frames([f / "frames.npy" for f in folders]), np.concatenate(labels), maps, names
+    trouble = np.concatenate([np.load(f / "trouble.npy") if (f / "trouble.npy").exists() else np.zeros(len(y), bool)
+                              for f, y in zip(folders, labels)])
+    return Frames([f / "frames.npy" for f in folders]), np.concatenate(labels), maps, names, trouble
 
 
 @torch.no_grad()
@@ -139,15 +141,16 @@ def train(args):
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     tracks = [t for t in args.tracks if t not in args.val_tracks]
-    frames, labels, maps, names = load(args.data_dir, tracks)
+    frames, labels, maps, names, trouble = load(args.data_dir, tracks)
     val = load(args.data_dir, args.val_tracks) if args.val_tracks else None
     model = RoadEncoder(inputs=frames.shape[1]).to(device)
     opt = torch.optim.AdamW(model.parameters(), args.lr, weight_decay=args.weight_decay)
     steps = args.epochs * (len(frames) // args.batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, args.lr, total_steps=steps)
     print(f"{len(frames)} training frames, {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters, {device}")
-    batches_of = MixedBatches(labels, names, args.batch_size, rng)
-    print({g: int(n) for g, n in zip(GROUPS, np.bincount(group_frames(labels), minlength=len(GROUPS)))}, flush=True)
+    batches_of = MixedBatches(labels, names, args.batch_size, rng, trouble)
+    print({g: int(n) for g, n in zip(GROUPS, np.bincount(batches_of.groups, minlength=len(GROUPS)))},
+          "from trouble spots", int(trouble.sum()), flush=True)
     history = []
     for epoch in range(args.epochs):
         model.train()
@@ -192,6 +195,8 @@ def parse_args(argv=None):
     p.add_argument("--frames", type=int, default=3400, help="per track and direction")
     p.add_argument("--tracks", nargs="*", default=STK.TRAIN_TRACKS, choices=STK.TRAIN_TRACKS)
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--trouble", type=Path, default=ROOT / "data" / "trouble.json",
+                   help="places to record more of, from tools/find_trouble.py; without the file there are none")
     p.add_argument("--val_tracks", nargs="*", default=[], choices=STK.TRAIN_TRACKS, help="left out of training")
     p.add_argument("--calibration", type=Path, help="take the item calibration from this --val_tracks run")
     p.add_argument("--epochs", type=int, default=15)
@@ -206,4 +211,8 @@ def parse_args(argv=None):
 
 if __name__ == "__main__":
     a = parse_args()
-    collect(a.data_dir, a.tracks, a.frames, a.workers, a.seed) if a.collect else train(a)
+    if a.collect:
+        collect(a.data_dir, a.tracks, a.frames, a.workers, a.seed,
+                json.loads(a.trouble.read_text()) if a.trouble.exists() else {})
+    else:
+        train(a)

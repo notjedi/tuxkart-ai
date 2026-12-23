@@ -20,7 +20,7 @@ from src.model import ActorCritic
 from src.ppo import PPOConfig, RolloutBuffer, ppo_update
 from src.rollout import ObsEncoder, RolloutCollector
 from src.runlog import RunLog
-from src.starts import STARTS
+from src.starts import STARTS, difficulty_shares
 from src.utils import STK, make_env, parse_reverse
 
 ROOT = Path(__file__).absolute().parent
@@ -37,7 +37,8 @@ def parse_args(argv=None):
     p.add_argument("--kart", type=str, choices=STK.KARTS + ["random"], default="tux")
     p.add_argument("--reverse", type=parse_reverse, default=False, help="true, false or random")
     p.add_argument("--num_karts", type=int, default=5)
-    p.add_argument("--difficulty", type=int, default=1)
+    p.add_argument("--difficulty", choices=["ramp", "0", "1", "2"], default="ramp",
+                   help="ramp: harder races as the training goes on, in the shares of src/starts.py")
     p.add_argument("--quality", type=str, choices=list(STK.GRAPHICS), default=STK.DEFAULT_QUALITY)
     p.add_argument("--max_steps", type=int, default=4000, help="sim steps per episode (2 per decision)")
     # rollout / PPO
@@ -125,7 +126,7 @@ def main(args):
         "kart": None if args.kart == "random" else args.kart,
         "reverse": args.reverse,
         "num_karts": args.num_karts,
-        "difficulty": args.difficulty,
+        "difficulty": 1 if args.difficulty == "ramp" else int(args.difficulty),
     }
     cfg = PPOConfig(
         num_steps=args.num_steps, lr=args.lr, ent_coef=args.ent_coef, gamma=args.gamma,
@@ -170,7 +171,10 @@ def main(args):
     def run_eval() -> float:
         nonlocal eval_venv
         if eval_venv is None:
-            eval_venv = make_eval_venv(list(STK.HELD_OUT) * 2 + EVAL_TRAIN_TRACKS, eval_race_args(race_args), args.quality, args.max_steps, encoder.detail)
+            levels = (1, 2) if args.difficulty == "ramp" else (race_args["difficulty"],)
+            tracks = list(STK.HELD_OUT) * (2 // len(levels)) + EVAL_TRAIN_TRACKS
+            eval_venv = make_eval_venv([(t, d) for d in levels for t in tracks], eval_race_args(race_args), args.quality,
+                                       args.max_steps, encoder.detail)
         laps = evaluate(eval_venv, encoder, model, args.num_frames, policy_device, args.eval_laps)
         log.evals(laps, global_step)
         if not args.no_video:
@@ -193,10 +197,16 @@ def main(args):
     eval_venv = None
     try:
         collector = RolloutCollector(venv, encoder, model, args.num_frames, policy_device, args.games_at_once)
-        collector.reset()
+        shares = None
         buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim, state_size=model.state_size)
         saved_at = time.monotonic()
         while global_step < args.total_steps:
+            if args.difficulty == "ramp" and difficulty_shares(global_step / args.total_steps) != shares:
+                shares = difficulty_shares(global_step / args.total_steps)
+                venv.env_method("set_difficulties", shares)
+                print(f"step {global_step}: share of races on difficulty 0, 1, 2: {shares}", flush=True)
+            if collector.state is None:
+                collector.reset()
             start = time.perf_counter()
             episodes = collector.collect(buffer)
             collect_time = time.perf_counter() - start

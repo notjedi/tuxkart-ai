@@ -29,7 +29,8 @@ DETAIL = 2  # the game renders this many times larger for encoders that see colo
 GROUPS = {  # share of every training batch; fixed on purpose
     "sharp turn": 0.25, "box or nitro": 0.20, "banana": 0.20, "rival": 0.15, "lost": 0.10, "normal": 0.10,
 }
-RECORD_STARTS = {"anywhere": 0.25, "box": 0.1, "nitro": 0.1, "banana": 0.2, "bend": 0.2, "lost": 0.15}  # when recording
+# when recording; "trouble" = where a trained driver missed the road (tools/find_trouble.py)
+RECORD_STARTS = {"anywhere": 0.2, "box": 0.1, "nitro": 0.1, "banana": 0.15, "bend": 0.15, "lost": 0.1, "trouble": 0.2}
 
 
 class RoadPath:
@@ -129,6 +130,8 @@ def start_somewhere(agent, rng, places: dict) -> str:
         agent.move_anywhere(rng, side=side, turn=rng.uniform(-1.0, 1.0) if beside else rng.uniform(1.6, 4.7))
     elif kind == "bend" and places["bend"]:
         agent.move_anywhere(rng, distance=rng.choice(places["bend"]) - rng.uniform(0, 20))
+    elif kind == "trouble" and places.get("trouble"):
+        agent.move_anywhere(rng, distance=rng.choice(places["trouble"]) - rng.uniform(5, 45), side=rng.uniform(-0.7, 0.7))
     elif places.get(kind):
         distance, side = places[kind][rng.integers(len(places[kind]))]
         agent.move_anywhere(rng, distance=distance - rng.uniform(8, 35), side=np.clip(side + rng.normal(0, 0.5), -0.95, 0.95))
@@ -138,7 +141,8 @@ def start_somewhere(agent, rng, places: dict) -> str:
     return kind
 
 
-def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_prob: float = 0.35) -> dict:
+def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_prob: float = 0.35,
+                  trouble: list = ()) -> dict:
     """Labelled frames from short drives that start all over the lap, often just before something rare.
 
     The game's own AI drives the first half (the normal view of the road), the RoadDriver the second
@@ -158,6 +162,7 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
     maps = np.zeros((num_frames, len(KINDS), *CELLS), np.uint8)
     labels, episodes = np.zeros((num_frames, NUM_LABELS), np.float32), np.zeros(num_frames, np.int32)
     by_game = np.arange(num_frames) < num_frames // 2
+    of_trouble = np.zeros(num_frames, bool)
     count = episode = 0
     road = places = None
     try:
@@ -170,8 +175,8 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
             env.reset()
             if road is None:
                 road = RoadPath(np.asarray(agent.track.path_nodes), np.asarray(agent.track.path_width), reverse)
-                places = {**agent.find_items(), "bend": bends(agent)}
-            start_somewhere(agent, rng, places)
+                places = {**agent.find_items(), "bend": bends(agent), "trouble": list(trouble)}
+            kind = start_somewhere(agent, rng, places)
             driver, info = RoadDriver(rng), agent.get_info()
             best, since, off = info["overall_distance"], 0, 0
             for _ in range(DRIVE):
@@ -186,7 +191,7 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
                     break
                 if rng.random() < sample_prob:
                     kart = agent.state.players[0].kart
-                    frames[count], episodes[count] = frame, episode
+                    frames[count], episodes[count], of_trouble[count] = frame, episode, kind == "trouble"
                     instance, objects = np.asarray(agent.race.render_data[0].instance), objects_of(agent.state, kart.id)
                     if not instance.any():
                         raise RuntimeError("no instance map: pystk only draws it for the first game of a process")
@@ -201,7 +206,7 @@ def collect_track(track: str, reverse: bool, num_frames: int, seed: int, sample_
     finally:
         env.close()
     return {"frames": frames, "labels": labels, "episodes": episodes, "track": track, "reverse": reverse,
-            "maps": maps, "along": along, "driver": np.where(by_game, "game", "script")}
+            "maps": maps, "along": along, "trouble": of_trouble, "driver": np.where(by_game, "game", "script")}
 
 
 def mirror_labels(labels: torch.Tensor) -> torch.Tensor:
@@ -344,11 +349,12 @@ def calibrate(chance: np.ndarray, there: np.ndarray) -> tuple:
     return tuple(ab.detach().tolist())
 
 
-def group_frames(labels: np.ndarray) -> np.ndarray:
-    """Index into `GROUPS` for each frame. A frame that fits several goes to the one with the fewest frames."""
+def group_frames(labels: np.ndarray, trouble: np.ndarray = None) -> np.ndarray:
+    """Index into `GROUPS` for each frame. A frame that fits several goes to the one with the fewest frames.
+    Frames from places where a driver missed the road (`trouble`) count as sharp turns."""
     of = {name: labels[:, i] for i, name in enumerate(LABELS)}
     fits = {
-        "sharp turn": np.abs(of["right_20"]) > 0.4,
+        "sharp turn": (np.abs(of["right_20"]) > 0.4) | (False if trouble is None else trouble),
         "box or nitro": (of["box_seen"] > 0) | (of["nitro_seen"] > 0),
         "banana": of["banana_seen"] > 0,
         "rival": (of["rival_seen"] > 0) & (of["rival_near"] > 0.5),  # within 20 m
@@ -368,8 +374,8 @@ class MixedBatches:
     not take over, and one with ten banana frames is not shown them over and over.
     """
 
-    def __init__(self, labels: np.ndarray, tracks: np.ndarray, batch_size: int, rng):
-        self.rng, self.groups = rng, group_frames(labels)
+    def __init__(self, labels: np.ndarray, tracks: np.ndarray, batch_size: int, rng, trouble: np.ndarray = None):
+        self.rng, self.groups = rng, group_frames(labels, trouble)
         share = np.array(list(GROUPS.values())) * (np.bincount(self.groups, minlength=len(GROUPS)) > 0)
         exact = batch_size * share / share.sum()
         self.counts = np.floor(exact).astype(int)

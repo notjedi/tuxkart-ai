@@ -6,7 +6,14 @@ import numpy as np
 import pystk
 
 STARTS = {"grid": 0.15, "bend": 0.30, "item": 0.25, "lost": 0.20, "bomb": 0.10}  # share of episodes; fixed on purpose
+# share of races on difficulty 0, 1 and 2 until that part of the training is over; fixed on purpose
+DIFFICULTY = ((0.25, (0.25, 0.50, 0.25)), (0.50, (0.0, 0.50, 0.50)), (1.0, (0.0, 0.20, 0.80)))
 BOMB, NO_ATTACHMENT = int(pystk.Attachment.Type.BOMB), int(pystk.Attachment.Type.NOTHING)
+
+
+def difficulty_shares(done: float) -> tuple:
+    """Shares of `DIFFICULTY` once this share of the training is done."""
+    return next((shares for until, shares in DIFFICULTY if done < until), DIFFICULTY[-1][1])
 
 
 def bends(agent) -> list:

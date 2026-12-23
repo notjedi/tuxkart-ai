@@ -20,6 +20,7 @@ import torch
 
 from src.env import STKReward
 from src.features import ACTION_SPACE, STATE_DIM
+from src.sectors import pace
 from src.utils import STK
 
 ROOT = Path(__file__).absolute().parents[1]
@@ -81,6 +82,13 @@ class RunLog:
         if finished:
             self.writer.add_scalar(f"{prefix}/finish_place", _mean(finished, "place"), step)
             self.writer.add_scalar(f"{prefix}/finish_time", _mean(finished, "finish_time"), step)
+            self.writer.add_scalar(f"{prefix}/pace", np.mean([pace(r) for r in finished]), step)
+        for level in {r["difficulty"] for r in rows if "difficulty" in r}:
+            same = [r for r in rows if r.get("difficulty") == level]
+            self.writer.add_scalar(f"{prefix}/finish_rate_difficulty_{level}", _mean(same, "finished"), step)
+        sectors = [ratio for r in rows for ratio in r.get("sectors", [])]
+        if sectors:
+            self.writer.add_scalar(f"{prefix}/sector_time_to_target", np.median(sectors), step)
 
     def episodes(self, episodes: list, step: int):
         if not episodes:

@@ -222,14 +222,15 @@ def drift_pay(script):
     return play(script + [{"done": True, "finish_time": 9.0}])[1]["summary"]["reward_parts"].get("boost", 0.0)
 
 
-def test_the_second_boost_of_a_drift_pays_more_than_two_short_drifts():
+def test_a_long_drift_pays_more_than_three_short_ones():
     short, long = drift_pay(drift(24, 1)), drift_pay(drift(68, 2))
     assert short == pytest.approx(STKReward.BOOST[1]) and long == pytest.approx(STKReward.BOOST[2])
-    assert long > 68 / 24 * short
+    assert long > 3 * short
 
 
 def test_drifting_without_getting_anywhere_or_off_the_road_pays_nothing():
     assert drift_pay(drift(24, 1, metres=0.05)) == 0  # circles
+    assert drift_pay(drift(68, 2, metres=0.2)) == 0
     assert drift_pay(drift(24, 1, on_track=False)) == 0
     assert drift_pay(drift(10, 0)) == 0
 
@@ -260,3 +261,18 @@ def test_only_the_last_step_of_a_decision_is_drawn():
     env.step = lambda action: (drawn.append(env.agent.draw), step(action))[1]
     SkipFrame(env, 2).step(None)
     assert drawn == [False, True] and env.agent.draw
+
+
+def test_a_sector_pays_by_its_time_and_needs_the_race_clock():
+    from src.sectors import targets
+
+    race = dict(track="lighthouse", reverse=False, difficulty=1)
+    goal = targets(**race)[1]
+
+    def second_sector(seconds):  # 88 to 176 m in 88 steps
+        script = [{**race, "metres": 0.0, "time": 5.0}] + [{**race, "metres": 1.0, "time": 5.0 + seconds * i / 88} for i in range(1, 180)]
+        return play(script + [{**race, "done": True, "finish_time": 99.0, "time": 99.0}])[1]["summary"]
+
+    on, slow = second_sector(goal), second_sector(goal * 1.2)
+    assert on["sectors"][1] == pytest.approx(1.0, abs=0.01) and slow["sectors"][1] == pytest.approx(1.2, abs=0.01)
+    assert on["reward_parts"]["sector"] > slow["reward_parts"]["sector"] > 0
