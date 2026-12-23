@@ -6,7 +6,7 @@ shrunk to 144x96, grey, with depth if its encoder reads it. Above the race: ever
 what it outputs (probability of each action, the one taken, and its value estimate).
 Every sim step is shown, so the window runs at the game's real rate (1 / step_size ~ 22 fps).
 
-Usage: .venv/bin/python demo.py --model_path runs/<run>/ppo-best.pth [--track lighthouse]
+Usage: .venv/bin/python demo.py --model_path runs/<run>/ppo-latest.pth [--track lighthouse]
 """
 import argparse
 import time
@@ -123,7 +123,7 @@ class Window:
         y += 2 * 34 + 4
         pu = int(np.argmax(st[1:12])) if st[1:12].max() > 0 else 0
         at = int(np.argmax(st[12:18])) if st[12:18].max() > 0 else 0
-        self.text_at(f"powerup  {POWERUPS[pu]}" + (f" x{st[27] * 3:.0f}" if pu else ""), x, y, 12)
+        self.text_at(f"powerup  {POWERUPS[pu]}", x, y, 12)  # pystk always reports a count of 0
         self.text_at(f"attachment  {ATTACHMENTS[at]}" + (f" {st[28] * 10:.0f} s" if at else ""), x + col_w, y, 12)
         prev = np.rint(st[21:27] + np.array([1, 1, 0, 0, 0, 0])).astype(int)
         parts = [f"{name} {labels[v]}" for (name, labels), v in zip(HEADS, prev)]

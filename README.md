@@ -8,10 +8,10 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 
 *`demo.py`: model inputs on top, the race in the middle, model outputs below.*
 
-| V1.3, `cocoa_temple` | V1.3, `snowtuxpeak` reversed | V1.3, `candela_city` (never trained on) |
-|---|---|---|
-| ![lap](assets/v1.3_cocoa_temple.webp) | ![lap](assets/v1.3_snowtuxpeak_reversed.webp) | ![lap](assets/v1.3_candela_city_held_out.webp) |
-| finished, 66.7 s, 4th of 5 | finished, 56.3 s, 3rd of 5 | leaves the road at 42% of the lap |
+| V1.5, `hacienda` | V1.5, `scotland` reversed | V1.5, `candela_city` (never trained on) | V1.3 on the same track |
+|---|---|---|---|
+| ![lap](assets/v1.5_hacienda.webp) | ![lap](assets/v1.5_scotland_reversed.webp) | ![lap](assets/v1.5_candela_city_held_out.webp) | ![lap](assets/v1.3_candela_city_held_out.webp) |
+| 55.9 s, 1st of 5 | 58.6 s, 2nd of 5 | 51.1 s, 1st of 5 | leaves the road at 42% of the lap |
 
 ## Versions
 
@@ -22,30 +22,28 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 | **V1.2** ([`v1.2.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.2.0)) | Road encoder instead of the VAE. Actor and critic get a short memory (GRU). 2 frames instead of 5. | Best on forward laps, from the picture alone |
 | **V1.3** ([`v1.3.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.3.0)) | Starts from V1.2. Practice starts at items, +2 for hitting a rival, reversed tracks, 6.8 s instead of 2.3 s to get back on the road. | Level with V1.2 |
 | **V1.4** ([`v1.4.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.4.0)) | Encoder only, no new policy yet. It also spots boxes, nitro, bananas and rivals, from grey + depth + colour. Fixed share of rare scenes in every training batch. | Finds 99% of close boxes and 82% of close bananas on held-out tracks; road reading no worse |
+| **V1.5** ([`v1.5.0`](https://github.com/notjedi/tuxkart-ai/tree/v1.5.0)) | New policy on the V1.4 encoder, trained from scratch. Rescue button, drifts that last long enough for the boost, what the screen shows as inputs, rewards for bananas, nitro and passing the bomb on, a fixed share of practice starts. | Finishes 157 of 180 laps on the training tracks (V1.3: 104) and 17 of 20 forward on tracks it never saw. First to win often |
 | **between V1.3 and V1.4** | Progress measured from the kart's position ([`0838450`](https://github.com/notjedi/tuxkart-ai/commit/0838450)), so good reversed laps no longer end as "Stuck". Road encoder that reads grey + depth ([`b3b00bd`](https://github.com/notjedi/tuxkart-ai/commit/b3b00bd)). `play.py` to drive yourself. | Encoder reads 94% of sharp turns on held-out tracks, was 86% |
 
 Each version is a git tag: `git checkout v1.2.0` gives the code that trained it. The VAE and the policy
 without memory are gone from the current code; V1 and V1.1 models need their own tag.
 
-Next: train a policy on the V1.4 encoder.
-
-## Architecture (V1.2 and V1.3)
+## Architecture (V1.5)
 
 ```
-game frame 144x96 grey ──► road encoder (frozen) ──► 79 ─► last 2 frames (158) ─┐
-                                                                                ├─► obs (184)
-what a player knows (26) ───────────────────────────────────────────────────────┘      │
-                                        actor: 128 ─► GRU memory 128 ─► 5 action heads ◄┤
-                                        critic: 128 ─► GRU memory 128 ─► value V(s)  ◄──┘
+grey, depth, colour 144x96 ──► encoder (frozen) ──► 91 ─► last 2 frames (182) ─┐
+                                                                               ├─► obs (217)
+what a player knows (35) ──────────────────────────────────────────────────────┘      │
+                                       actor: 128 ─► GRU memory 128 ─► 6 action heads ◄┤
+                                       critic: 128 ─► GRU memory 128 ─► value V(s)  ◄──┘
 ```
 
 - **Road encoder** (`src/road.py`, 0.8M params): a small CNN trained to answer "where does the road
   go?" from one frame: road points 5 to 40 m ahead, offset, heading, width, on the road or not.
   Track geometry labels its training frames and is never an input. It hands the policy its 15 answers
   and 64 features. Trained on 122k frames from the 18 training tracks in both directions, then frozen.
-  V1.2 and V1.3 read the grey picture (`models/road.pth`). The newer encoder also reads the game's
-  depth picture (`models/road-depth.pth`), and V1.4 adds items (below). No policy has been trained on
-  either yet.
+  V1.2 and V1.3 read the grey picture (`models/road.pth`, 79 values a frame). V1.5 drives on the V1.4
+  encoder (`models/road-items.pth`), which also reads depth and colour and adds items (below).
 - **The newer encoders' training frames** come from 5 s drives that start anywhere on a lap: half driven by the game's
   AI (the normal view), half by a script that wanders and swerves (bends, edges, bad angles).
 - **Policy** (`src/model.py`): actor and critic each have a short memory (GRU), wiped at every new
@@ -104,7 +102,7 @@ picture (blanking the frames changed nothing), so V1.1 removed them.
 | forward, sideways speed | 2 | m/s / 30, relative to where the kart points |
 | speed change | 1 | since the last decision |
 | previous action | 6 | drive and steer as -1 / 0 / 1, the rest 0 / 1 |
-| on the screen | 4 | how many of the powerup are left, seconds left on the attachment (the bomb's timer), on the shield, in the air or not |
+| on the screen | 4 | how many of the powerup are left (pystk always says 0, so this one tells nothing), seconds left on the attachment (the bomb's timer), on the shield, in the air or not |
 | drift, rescue | 2 | how long this drift has lasted, being rescued or not |
 | nearest rival ahead | 2 | how near (within 40 m) and on which side; rivals behind are not reported |
 
@@ -184,40 +182,48 @@ training tracks and 10 on each held-out track.
 |---|---|---|---|---|---|
 | V1 | 8M | 46/90 | - | 6/20 | - |
 | V1.1 | 2M | 0/90 | - | 0/20 | - |
-| V1.2 | 2M | **56/90** | 50/90 | 0/20 | 0/20 |
+| V1.2 | 2M | 56/90 | 50/90 | 0/20 | 0/20 |
 | V1.3 | 2M more | 53/90 | 51/90 | 2/20 | 0/20 |
+| V1.5 | 8M | **76/90** | **81/90** | **17/20** | **3/20** |
 
 - V1 had the track offset and heading as inputs, which likely explains its lead on the held-out tracks.
   It trained on 16 of the 18 training tracks (not `scotland` and `volcano_island`).
-- V1 and V1.1 were scored with the older rule that ends a lap after 2.3 s off the road. V1.2 and V1.3
-  were scored with today's rules.
-- Differences of a few laps are noise. Finishing first is still rare: 0 to 3 of the 110 laps in each run.
+- V1 and V1.1 were scored with the older rule that ends a lap after 2.3 s off the road. V1.2, V1.3
+  and V1.5 were scored with today's rules.
+- Differences of a few laps are noise. Up to V1.3 the kart came first in 0 to 3 of the
+  110 laps of a run. V1.5 did in 29 forward and 33 reversed.
+- V1.5 drifts about 8 times a lap (V1.3 never held one long enough) and calls the rescue bird about 1.5 times.
+- V1.5 changed many things at once and trained longer, so the gain cannot be pinned on one of them. After
+  0.5M decisions, before it drifted, it already finished 140 of 180.
+- Still weak: `fortmagma` and `volcano_island` forward, `stk_enterprise`, and unseen tracks reversed.
+- The score is the last checkpoint, `ppo-latest.pth`. `ppo-best.pth` is only replaced by a higher score on 12
+  laps, and it got all 12 after 0.5M decisions. The choice was made on training tracks.
 
 <details>
-<summary>Forward laps per track</summary>
+<summary>Laps per track (forward, unless it says reversed)</summary>
 
-| Track | V1 | V1.2 | V1.3 |
-|---|---|---|---|
-| abyss | 4/5 | 5/5 | 5/5 |
-| black_forest | 3/5 | 3/5 | 4/5 |
-| cocoa_temple | 3/5 | 5/5 | 5/5 |
-| cornfield_crossing | 4/5 | 5/5 | 5/5 |
-| fortmagma | 0/5 | 0/5 | 0/5 |
-| gran_paradiso_island | 5/5 | 4/5 | 3/5 |
-| hacienda | 3/5 | 4/5 | 5/5 |
-| lighthouse | 5/5 | 5/5 | 5/5 |
-| minigolf | 0/5 | 0/5 | 0/5 |
-| olivermath | 1/5 | 1/5 | 0/5 |
-| ravenbridge_mansion | 4/5 | 4/5 | 2/5 |
-| sandtrack | 3/5 | 0/5 | 3/5 |
-| scotland | 4/5 | 5/5 | 5/5 |
-| snowmountain | 2/5 | 5/5 | 5/5 |
-| snowtuxpeak | 0/5 | 2/5 | 0/5 |
-| stk_enterprise | 0/5 | 0/5 | 0/5 |
-| volcano_island | 3/5 | 4/5 | 1/5 |
-| zengarden | 2/5 | 4/5 | 5/5 |
-| candela_city (held out) | 6/10 | 0/10 | 0/10 |
-| xr591 (held out) | 0/10 | 0/10 | 2/10 |
+| Track | V1 | V1.2 | V1.3 | V1.5 | V1.5 reversed |
+|---|---|---|---|---|---|
+| abyss | 4/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| black_forest | 3/5 | 3/5 | 4/5 | 5/5 | 4/5 |
+| cocoa_temple | 3/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| cornfield_crossing | 4/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| fortmagma | 0/5 | 0/5 | 0/5 | 0/5 | 3/5 |
+| gran_paradiso_island | 5/5 | 4/5 | 3/5 | 4/5 | 5/5 |
+| hacienda | 3/5 | 4/5 | 5/5 | 5/5 | 5/5 |
+| lighthouse | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| minigolf | 0/5 | 0/5 | 0/5 | 4/5 | 4/5 |
+| olivermath | 1/5 | 1/5 | 0/5 | 5/5 | 4/5 |
+| ravenbridge_mansion | 4/5 | 4/5 | 2/5 | 5/5 | 5/5 |
+| sandtrack | 3/5 | 0/5 | 3/5 | 5/5 | 5/5 |
+| scotland | 4/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| snowmountain | 2/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| snowtuxpeak | 0/5 | 2/5 | 0/5 | 5/5 | 5/5 |
+| stk_enterprise | 0/5 | 0/5 | 0/5 | 3/5 | 2/5 |
+| volcano_island | 3/5 | 4/5 | 1/5 | 0/5 | 4/5 |
+| zengarden | 2/5 | 4/5 | 5/5 | 5/5 | 5/5 |
+| candela_city (held out) | 6/10 | 0/10 | 0/10 | 10/10 | 3/10 |
+| xr591 (held out) | 0/10 | 0/10 | 2/10 | 7/10 | 0/10 |
 
 </details>
 
@@ -247,9 +253,9 @@ python train_road.py --collect                        # label frames on the trai
 python train_road.py --val_tracks hacienda zengarden snowmountain scotland --out models/road-items-val.pth
 python train_road.py --out models/road-items.pth --calibration models/road-items-val.pth
 python train.py --run_name v1.5 --quality ld --pin_tracks --num_envs 18 --reverse random --stick_episodes 10 --total_steps 8000000
-python eval.py --model_path runs/v1.5/ppo-best.pth --laps 5 --held_out_laps 10 --video
+python eval.py --model_path runs/v1.5/ppo-latest.pth --laps 5 --held_out_laps 10 --video
 python compare.py runs/v1.5 runs/other                # side by side, per track
-python demo.py --model_path runs/v1.5/ppo-best.pth --track lighthouse
+python demo.py --model_path runs/v1.5/ppo-latest.pth --track lighthouse
 python play.py --track lighthouse                     # drive a kart yourself
 tensorboard --logdir runs
 pytest -m "not slow"                                  # add the slow tests with plain `pytest`
@@ -303,6 +309,11 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 * Colour is what makes small items visible: on 4 tracks left out of training, close nitro found went from 24%
   to 91% and bananas from 51% to 80%. Twice the picture size or a 5x5 kernel without colour hardly helped
 * pystk only draws the instance map for the first game of a process; later ones get an empty map
+* A button that must be held (drift) is not found by chance. Holding it for the policy and starting episodes
+  before bends took the kart from no real drifts to about 8 a lap
+* Practice starts for 85% of the episodes did not hurt full races: V1.5 finishes more of them than any version
+* A kart's position can turn into NaN in rare games, which stops training if it reaches the policy
+* The powerup count from pystk is always 0
 
 ## References
 
