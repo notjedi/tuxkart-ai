@@ -34,6 +34,7 @@ class Cards:
     """Rounded cards in the corners. Needs an open raylib window."""
 
     MAP_WIDTH, MAP_TEXT = 216, 58  # the map's card: at least this wide, with this much room for text below
+    KEYS = KEYS
 
     def __init__(self, width: int, height: int):
         self.width, self.height = width, height
@@ -57,6 +58,9 @@ class Cards:
     def panel(self, x, y, width, height, tint=PANEL, radius: float = 12):
         box = rl.ffi.new("Rectangle *", [x, y, width, height])[0]
         rl.DrawRectangleRounded(box, min(2 * radius / min(width, height), 1.0), 8, tint)
+
+    def next_gaps(self):
+        """Only the tower has gaps to choose from."""
 
     def race(self, info: dict, laps: int):
         """Top left: place, lap, time. Bottom left: item. Bottom right: speed."""
@@ -107,10 +111,10 @@ class Cards:
             return colour(r, g, b, int(a * min(seen, 1)))
 
         size, y = 14, self.height - EDGE - 40
-        widths = [(max(self.measure(key, size) + 14, 26), self.measure(does, size)) for key, does in KEYS]
+        widths = [(max(self.measure(key, size) + 14, 26), self.measure(does, size)) for key, does in self.KEYS]
         self.panel(EDGE, y, sum(cap + 6 + does + 16 for cap, does in widths) + 8, 40, faded(12, 14, 20, 150))
         x = EDGE + 12
-        for (key, does), (cap, width) in zip(KEYS, widths):
+        for (key, does), (cap, width) in zip(self.KEYS, widths):
             self.panel(x, y + 9, cap, 24, faded(150, 156, 170), 5)  # the lower edge of the cap
             self.panel(x, y + 7, cap, 23, faded(240, 242, 247), 5)
             self.text(key, x + cap / 2, y + 12, size, faded(25, 28, 36), "middle")
@@ -131,30 +135,47 @@ class Cards:
 
 
 class Tower(Cards):
-    """Square and flat, like the timing tower of a race on TV: every kart in order, with its gap to the leader."""
+    """Square and flat, like the timing tower of a race on TV: every kart in order, with its gap in metres
+    to the kart ahead (interval), to the leader, or both. The leader's row says which."""
 
-    ROW, WIDE = 27, 250
+    ROW = 27
+    GAPS = (("INTERVAL",), ("LEADER",), ("INTERVAL", "LEADER"))
+    KEYS = KEYS[:-2] + (("G", "gaps"),) + KEYS[-2:]
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.shown = 0  # which of GAPS
+
+    def next_gaps(self):
+        self.shown = (self.shown + 1) % len(self.GAPS)
 
     def panel(self, x, y, width, height, tint=PANEL, radius: float = 0):
         rl.DrawRectangle(int(x), int(y), int(width), int(height), tint)
 
     def race(self, info: dict, laps: int):
-        x, y = EDGE, EDGE
-        self.panel(x, y, self.WIDE, 32, RED)
+        x, y, columns = EDGE, EDGE, self.GAPS[self.shown]
+        wide = 160 + 82 * len(columns)
+        self.panel(x, y, wide, 32, RED)
         self.text(f"LAP {info['lap']}/{laps}", x + 10, y + 7, 18)
-        self.text(clock(info["finish_time"] if info["finish_time"] > 0 else info["time"]), x + self.WIDE - 10, y + 7, 18,
+        self.text(clock(info["finish_time"] if info["finish_time"] > 0 else info["time"]), x + wide - 10, y + 7, 18,
                   WHITE, "right")
         y += 32
         order = sorted(range(info["karts"]), key=lambda k: -info["distances"][k])
         for place, kart in enumerate(order, 1):
-            mine, gap = kart == info["me"], info["distances"][order[0]] - info["distances"][kart]
+            mine = kart == info["me"]
             ink = colour(16, 18, 24) if mine else WHITE
-            self.panel(x, y, self.WIDE, self.ROW, WHITE if mine else colour(12, 14, 20, 185 if place % 2 else 160))
+            self.panel(x, y, wide, self.ROW, WHITE if mine else colour(12, 14, 20, 185 if place % 2 else 160))
             self.panel(x, y, 4, self.ROW, RED if mine else BLUE)
             self.text(str(place), x + 30, y + 5, 17, ink, "right")
             self.text("YOU" if mine else info["names"][kart].split()[0][:10].upper(), x + 44, y + 5, 17, ink)
-            self.text("LEADER" if place == 1 else f"+{gap:.0f} m", x + self.WIDE - 10, y + 6, 15,
-                      ink if mine else DIM, "right")
+            for i, column in enumerate(reversed(columns)):
+                right = x + wide - 10 - 82 * i
+                if place == 1:
+                    self.text(column, right, y + 7, 13, ink if mine else DIM, "right")
+                    continue
+                other = order[0] if column == "LEADER" else order[place - 2]
+                gap = info["distances"][other] - info["distances"][kart]
+                self.text(f"+{gap:.0f} m", right, y + 5, 16, ink, "right")
             y += self.ROW
         self.item(info["item"], y + 8)
         self.speed(info["speed"] * 3.6)

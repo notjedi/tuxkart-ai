@@ -4,7 +4,8 @@
     python play.py --track hacienda --laps 3 --karts 8 --difficulty 2
 
 WASD or arrows: drive.  Space: fire.  Shift: drift.  N: nitro.  B: rescue (put back on the track).
-R: restart.  M: map on or off.  V: other style.  H: show or hide the keys.  Esc: quit.
+R: restart.  M: map on or off.  V: other style.  G: gaps to the kart ahead,
+to the leader or both.  H: show or hide the keys.  Esc: quit.
 
 The map shows every kart (you in red, rivals in blue) and your latest time in each tenth of the track, as in F1:
 purple is the fastest anyone has driven it (rivals and the model in demo.py too), green your own fastest, yellow slower. Times are kept
@@ -164,6 +165,8 @@ def main():
             if rl.IsKeyPressed(rl.KEY_V):
                 style = next(name for name in STYLES if name != style)
             hud = huds[style]
+            if rl.IsKeyPressed(rl.KEY_G):
+                hud.next_gaps()
             hud.race(info, args.laps)
             if show_map:
                 draw_map(view, info, args.width - EDGE, EDGE, hud)
