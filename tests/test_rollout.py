@@ -80,7 +80,7 @@ def test_obs_encoder_scales_pixels_to_one():
 
 
 @pytest.mark.slow
-def test_train_smoke_resume_and_reload(tmp_path):  # Review Focus 5
+def test_train_smoke_resume_and_reload(tmp_path, monkeypatch):  # Review Focus 5
     import train
 
     save_encoder(tmp_path / "enc.pth")
@@ -93,6 +93,12 @@ def test_train_smoke_resume_and_reload(tmp_path):  # Review Focus 5
     train.main(train.parse_args(base[:5] + ["64"] + base[6:] + ["--resume"]))
     ck = load_checkpoint(tmp_path / "r" / "ppo-latest.pth", torch.device("cpu"))
     assert ck["global_step"] == 64
+    saves, real = [], torch.save
+    monkeypatch.setattr(torch, "save", lambda data, path: (saves.append(data["global_step"]), real(data, path)))
+    train.main(train.parse_args(base[:5] + ["128"] + base[6:] + ["--resume"]))
+    assert saves == [128]  # not after every update
+    train.main(train.parse_args(base[:5] + ["192"] + base[6:] + ["--resume", "--save_minutes", "0"]))
+    assert saves == [128, 160, 192]
     _, encoder, policy = load_agent(tmp_path / "r" / "ppo-latest.pth", None, torch.device("cpu"))  # as eval.py and demo.py
     assert encoder.inputs == encoder.detail * 2 == 4 and policy.state_size > 0
 

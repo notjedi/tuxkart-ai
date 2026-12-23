@@ -72,6 +72,8 @@ def parse_args(argv=None):
     p.add_argument("--runs_dir", type=Path, default=ROOT / "runs")
     p.add_argument("--eval_every", type=int, default=500_000, help="decisions between evaluations; 0 turns them off")
     p.add_argument("--eval_laps", type=int, default=2, help="laps per eval env (held-out tracks get 2 envs each)")
+    p.add_argument("--save_minutes", type=float, default=5.0,
+                   help="minutes between saves of ppo-latest.pth; evaluations and the end of the run always save")
     p.add_argument("--no_video", action="store_true", help="do not record held-out laps at each evaluation")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--init_from", type=Path, default=None,
@@ -193,6 +195,7 @@ def main(args):
         collector = RolloutCollector(venv, encoder, model, args.num_frames, policy_device, args.games_at_once)
         collector.reset()
         buffer = RolloutBuffer(cfg.num_steps, args.num_envs, obs_dim, state_size=model.state_size)
+        saved_at = time.monotonic()
         while global_step < args.total_steps:
             start = time.perf_counter()
             episodes = collector.collect(buffer)
@@ -216,13 +219,16 @@ def main(args):
             )
 
             last = global_step >= args.total_steps
-            if args.eval_every and (last or global_step // args.eval_every > previous_step // args.eval_every):
+            evaluated = args.eval_every and (last or global_step // args.eval_every > previous_step // args.eval_every)
+            if evaluated:
                 score = run_eval()
                 if score >= best_score:  # of equals, the one that trained longer
                     best_score = score
                     save(best_path)
                 save(run_dir / f"ppo-step{global_step:09d}.pth")
-            save(latest_path)
+            if last or evaluated or time.monotonic() - saved_at >= 60 * args.save_minutes:
+                save(latest_path)
+                saved_at = time.monotonic()
     finally:
         venv.close()
         if eval_venv is not None:
