@@ -321,6 +321,21 @@ another `--out`, and pass it to `train.py` as `--encoder_path`, to keep both.
 A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, commit),
 `episodes.jsonl`, `updates.jsonl`, `evals.jsonl`, `final.jsonl`, `videos/`, `tb/` and checkpoints.
 
+#### Faster training on Linux
+
+The policy sees every second step of the game, but pystk draws all of them. A small patch
+([`tools/pystk-draw.patch`](tools/pystk-draw.patch)) adds `race.draw`: set to `False`, the game moves on without
+drawing. The build needs git, cmake, g++ and the OpenGL and EGL headers (`libgl-dev`, `libegl-dev`).
+
+```bash
+tools/build_pystk.sh build                            # gets pystk 1.1.2, patches it, builds build/pystk-fast
+export PYTHONPATH=$PWD/build/pystk-fast               # use it instead of the installed one
+python -c "import pystk; print(hasattr(pystk.Race, 'draw'))"    # True: the patched game is in use
+```
+
+`train.py` uses it by itself, and works as before without it. With many CPU cores also set `--num_envs`,
+`--games_at_once` (a bit more than the CPU has threads) and `--update_threads`; 16 threads ran well with 36, 22 and 8.
+
 ## Openpilot
 
 [openpilot](https://github.com/commaai/openpilot) is comma.ai's driving model for real cars. `demo_openpilot.py`

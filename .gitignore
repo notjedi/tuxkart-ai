@@ -13,3 +13,6 @@ __pycache__/
 .ruff_cache/
 
 .DS_Store
+
+# tools/build_pystk.sh
+/build/
