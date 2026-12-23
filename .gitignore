@@ -1,6 +1,8 @@
-# what training makes and needs; too big for git
+# what training makes and needs; too big for git, except the latest encoder and policy
 data/
-models/
+models/*
+!models/road-items.pth
+!models/driving-v1.5.pth
 runs/
 
 # Python

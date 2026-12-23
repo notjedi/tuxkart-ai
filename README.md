@@ -248,6 +248,15 @@ Python 3.10. `requirements.txt` lists the packages and how to get gym 0.21 to in
 build of pystk may fail to import with a missing `_png_init_filter_functions_neon`: it needs a stub
 library that defines that symbol.
 
+The trained V1.5 models are in the repo: `models/driving-v1.5.pth` (policy) and `models/road-items.pth`
+(encoder). To watch them race:
+
+```bash
+python demo.py --model_path models/driving-v1.5.pth --track hacienda
+```
+
+Everything else:
+
 ```bash
 python train_road.py --collect                        # label frames on the training tracks
 python train_road.py --val_tracks hacienda zengarden snowmountain scotland --out models/road-items-val.pth
@@ -274,7 +283,7 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 | `src/checkpoint.py`, `src/device.py`, `src/runlog.py` | loading models, picking a device, run logs |
 | `eval.py`, `compare.py`, `src/evaluate.py` | score a model, compare runs |
 | `demo.py`, `play.py`, `bench.py` | watch the model, drive yourself, measure speed |
-| `models/`, `data/`, `runs/` | encoders, their training frames, one folder per run (not in git) |
+| `models/`, `data/`, `runs/` | encoders and policies, encoder training frames, one folder per run (in git: only the two V1.5 models) |
 
 ## TODO:
 
