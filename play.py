@@ -7,7 +7,7 @@ WASD or arrows: drive.  Space: fire.  Shift: drift.  N: nitro.  B: rescue (put b
 R: restart.  M: map on or off.  Esc: quit.
 
 The map shows every kart (you in red, rivals in blue) and your latest time in each tenth of the track, as in F1:
-purple is the fastest anyone has driven it, green your own fastest, yellow slower. Times are kept
+purple is the fastest anyone has driven it (rivals and the model in demo.py too), green your own fastest, yellow slower. Times are kept
 per track, direction and difficulty in runs/play-sectors.json.
 
 The game runs in its own process: two OpenGL windows in one process crash.
@@ -15,7 +15,6 @@ The game runs in its own process: two OpenGL windows in one process crash.
 import argparse
 import multiprocessing as mp
 from multiprocessing.shared_memory import SharedMemory
-from pathlib import Path
 
 import numpy as np
 import pystk
@@ -23,12 +22,11 @@ import raylib as rl
 
 from src.features import PathDistance
 from src.geometry import TrackGeometry
-from src.minimap import BEST, RECORD, SLOWER, MapView, SectorTimes, load_times, save_times
+from src.minimap import TIMES, MapView, SectorTimes, draw_map, load_times, race_name, save_times
 from src.utils import STK
 
 FPS = 40  # hd manages ~50 on an M1 Pro; a target it cannot reach plays in slow motion
 MAP_SIZE = 170  # pixels, the longer side
-TIMES = Path(__file__).parent / "runs" / "play-sectors.json"
 
 
 def parse_args():
@@ -76,7 +74,7 @@ def run_game(args, pipe, memory_name):
     geometry = TrackGeometry(np.asarray(track.path_nodes), np.asarray(track.path_width))
     path_ends = np.asarray(track.path_distance, np.float64).reshape(-1, 2)
     tracker = PathDistance(geometry, path_ends, length)
-    race_name = f"{args.track} {'reversed' if args.reverse else 'forward'} difficulty {args.difficulty}"
+    race_key = race_name(args.track, args.reverse, args.difficulty)
     sectors, clock = None, 0.0
     pipe.send(MapView(track.path_nodes, path_ends, length, MAP_SIZE))
     try:
@@ -85,7 +83,7 @@ def run_game(args, pipe, memory_name):
                 race.restart()
                 tracker, keys = PathDistance(geometry, path_ends, length), {}
                 if sectors:
-                    save_times(TIMES, race_name, sectors.saved())
+                    save_times(TIMES, race_key, sectors.saved())
                     sectors.restart()
             for name, value in keys.items():
                 setattr(action, name, value)
@@ -96,7 +94,7 @@ def run_game(args, pipe, memory_name):
             distances = tracker.update([k.location for k in karts])
             my_index = [k.id for k in karts].index(me.id)
             mine = distances[my_index]
-            sectors = sectors or SectorTimes(length, args.laps, my_index, load_times(TIMES, race_name))
+            sectors = sectors or SectorTimes(length, args.laps, my_index, load_times(TIMES, race_key))
             clock += config.step_size
             sectors.update(distances, clock)
             pipe.send({
@@ -110,44 +108,12 @@ def run_game(args, pipe, memory_name):
     except (EOFError, KeyboardInterrupt):
         pass
     if sectors:
-        save_times(TIMES, race_name, sectors.saved())
+        save_times(TIMES, race_key, sectors.saved())
     race.stop()
     del race
     pystk.clean()
     del frame
     memory.close()
-
-
-def draw_map(view, info, right: int, top: int):
-    def colour(r, g, b, a=255):
-        return rl.ffi.new("Color *", [r, g, b, a])[0]
-
-    def at(point):
-        return rl.ffi.new("Vector2 *", [left + point[0], top + point[1]])[0]
-
-    width, height = (int(side) for side in view.size)
-    left, dark = right - width, colour(12, 14, 20)
-    paint = {RECORD: colour(186, 85, 255), BEST: colour(62, 214, 120), SLOWER: colour(255, 209, 71),
-             None: colour(205, 210, 220)}
-    panel = rl.ffi.new("Rectangle *", [left, top, width, height])[0]
-    rl.DrawRectangleRounded(panel, 0.12, 8, colour(12, 14, 20, 110))
-    for thick, pick in ((6.5, lambda s: dark), (3.5, lambda s: paint[info["ratings"][s]])):
-        for (start, end), sector in zip(view.lines, view.sectors):
-            rl.DrawLineEx(at(start), at(end), thick, pick(sector))
-            rl.DrawCircleV(at(end), thick / 2, pick(sector))  # no gaps in the corners
-
-    where = view.pixels(info["where"])
-    for kart in sorted(range(len(where)), key=lambda k: k == info["me"]):  # you on top
-        mine = kart == info["me"]
-        rl.DrawCircleV(at(where[kart]), 7 if mine else 5, rl.WHITE if mine else dark)
-        rl.DrawCircleV(at(where[kart]), 5 if mine else 3.5, colour(235, 50, 50) if mine else colour(70, 160, 255))
-
-    if info["sector_time"]:
-        sector, seconds, gap = info["sector_time"]
-        line = f"S{sector + 1}  {seconds:.2f}" + (f"  {gap:+.2f}" if gap is not None else "")
-        x, y = right - rl.MeasureText(line.encode(), 20), top + height + 8
-        rl.DrawText(line.encode(), x + 1, y + 1, 20, rl.BLACK)
-        rl.DrawText(line.encode(), x, y, 20, paint[info["ratings"][sector]])
 
 
 def main():

@@ -46,10 +46,18 @@ def test_nothing_counts_after_the_finish():
 
 def test_times_are_kept_per_race(tmp_path):
     path = tmp_path / "runs" / "times.json"
-    assert load_times(path, "a") == {}
+    assert load_times(path, "a") == {"records": {}, "bests": {}}
     save_times(path, "a", {"records": {"1": 2.0}, "bests": {}})
     save_times(path, "b", {"records": {}, "bests": {}})
     assert load_times(path, "a")["records"] == {"1": 2.0}
+
+
+def test_you_and_the_model_share_records_but_not_bests(tmp_path):
+    path = tmp_path / "times.json"
+    save_times(path, "a", {"records": {"1": 2.0}, "bests": {"1": 2.0}})
+    save_times(path, "a", {"records": {"1": 3.0, "2": 1.0}, "bests": {"1": 3.0}}, "model")
+    assert load_times(path, "a") == {"records": {"1": 2.0, "2": 1.0}, "bests": {"1": 2.0}}
+    assert load_times(path, "a", "model")["bests"] == {"1": 3.0}
 
 
 def test_map_fits_its_box_and_z_points_up():

@@ -1,10 +1,11 @@
-"""Track map and F1-style sector times for play.py. Only for people watching: the model never gets any of this."""
+"""Track map and F1-style sector times for play.py and demo.py. Only for people watching: the model never gets any of this."""
 import json
 from pathlib import Path
 
 import numpy as np
 
 SECTORS = 10
+TIMES = Path(__file__).parents[1] / "runs" / "play-sectors.json"
 RECORD, BEST, SLOWER = "record", "best", "slower"  # purple, green, yellow
 
 
@@ -83,12 +84,57 @@ class SectorTimes:
         return {"records": self.records, "bests": self.bests}
 
 
-def load_times(path: Path, race: str) -> dict:
-    return json.loads(path.read_text()).get(race, {}) if path.exists() else {}
+def race_name(track: str, reverse: bool, difficulty: int) -> str:
+    return f"{track} {'reversed' if reverse else 'forward'} difficulty {difficulty}"
 
 
-def save_times(path: Path, race: str, times: dict):
+def load_times(path: Path, race: str, driver: str = "bests") -> dict:
+    """Everybody's records and one driver's own bests: "bests" is you, "model" the model."""
+    kept = json.loads(path.read_text()).get(race, {}) if path.exists() else {}
+    return {"records": kept.get("records", {}), "bests": kept.get(driver, {})}
+
+
+def save_times(path: Path, race: str, times: dict, driver: str = "bests"):
+    """Only ever improves what is in the file, so a game and a demo can run at the same time."""
     everything = json.loads(path.read_text()) if path.exists() else {}
-    everything[race] = times
+    kept = everything.setdefault(race, {})
+    for name, new in (("records", times["records"]), (driver, times["bests"])):
+        old = kept.setdefault(name, {})
+        old.update({key: min(seconds, old.get(key, seconds)) for key, seconds in new.items()})
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(everything, indent=1))
+
+
+def draw_map(view, info, right: int, top: int):
+    """Draw the map with raylib, its top right corner at (right, top). `info`: where, me, ratings, sector_time."""
+    import raylib as rl
+
+    def colour(r, g, b, a=255):
+        return rl.ffi.new("Color *", [r, g, b, a])[0]
+
+    def at(point):
+        return rl.ffi.new("Vector2 *", [left + point[0], top + point[1]])[0]
+
+    width, height = (int(side) for side in view.size)
+    left, dark = right - width, colour(12, 14, 20)
+    paint = {RECORD: colour(186, 85, 255), BEST: colour(62, 214, 120), SLOWER: colour(255, 209, 71),
+             None: colour(205, 210, 220)}
+    panel = rl.ffi.new("Rectangle *", [left, top, width, height])[0]
+    rl.DrawRectangleRounded(panel, 0.12, 8, colour(12, 14, 20, 110))
+    for thick, pick in ((6.5, lambda s: dark), (3.5, lambda s: paint[info["ratings"][s]])):
+        for (start, end), sector in zip(view.lines, view.sectors):
+            rl.DrawLineEx(at(start), at(end), thick, pick(sector))
+            rl.DrawCircleV(at(end), thick / 2, pick(sector))  # no gaps in the corners
+
+    where = view.pixels(info["where"])
+    for kart in sorted(range(len(where)), key=lambda k: k == info["me"]):  # you on top
+        mine = kart == info["me"]
+        rl.DrawCircleV(at(where[kart]), 7 if mine else 5, rl.WHITE if mine else dark)
+        rl.DrawCircleV(at(where[kart]), 5 if mine else 3.5, colour(235, 50, 50) if mine else colour(70, 160, 255))
+
+    if info["sector_time"]:
+        sector, seconds, gap = info["sector_time"]
+        line = f"S{sector + 1}  {seconds:.2f}" + (f"  {gap:+.2f}" if gap is not None else "")
+        x, y = right - rl.MeasureText(line.encode(), 20), top + height + 8
+        rl.DrawText(line.encode(), x + 1, y + 1, 20, rl.BLACK)
+        rl.DrawText(line.encode(), x, y, 20, paint[info["ratings"][sector]])

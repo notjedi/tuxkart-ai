@@ -4,6 +4,8 @@ The game renders large and in colour. The policy still gets the frame it was tra
 shrunk to 144x96, grey, with depth if its encoder reads it. Above the race: everything the model gets
 (its frame, image features, race state). Below:
 what it outputs (probability of each action, the one taken, and its value estimate).
+On the race: a map of every kart (the model in red) and its sector times, colours as in play.py. The model
+does not get the map.
 Every sim step is shown, so the window runs at the game's real rate (1 / step_size ~ 22 fps).
 
 Usage: .venv/bin/python demo.py --model_path runs/<run>/ppo-latest.pth [--track lighthouse]
@@ -12,6 +14,7 @@ import argparse
 import time
 from pathlib import Path
 
+import gym
 import numpy as np
 import torch
 from stable_baselines3.common.vec_env import SubprocVecEnv
@@ -21,6 +24,7 @@ from src.device import resolve_device
 from src.evaluate import make_colour_env
 from src.features import SPEED_CHANGE_SCALE, SPEED_SCALE
 from src.frame_stack import FrameStack
+from src.minimap import TIMES, MapView, SectorTimes, draw_map, load_times, race_name, save_times
 from src.utils import STK
 
 POWERUPS = ["none", "bubblegum", "cake", "bowling", "zipper", "plunger", "switch", "swatter",
@@ -29,10 +33,54 @@ ATTACHMENTS = ["none", "parachute", "anvil", "bomb", "swatter", "bubblegum"]
 HEADS = [("drive", ["brake", "coast", "go"]), ("steer", ["left", "straight", "right"]),
          ("fire", ["off", "on"]), ("drift", ["off", "on"]), ("nitro", ["off", "on"]), ("rescue", ["off", "on"])]
 TOP, BOTTOM, PAD = 236, 168, 12
+MAP_SIZE = 150
 
 
 def colour(rl, r, g, b, a=255):
     return rl.ffi.new("Color *", [r, g, b, a])[0]
+
+
+class WithMap(gym.Wrapper):
+    """Adds what the map shows to `info["map"]`."""
+
+    sectors = None
+
+    def reset(self):
+        self._save()
+        obs, agent = self.env.reset(), self.env.agent
+        self.race = race_name(agent.config.track, agent.config.reverse, agent.config.difficulty)
+        self.view = MapView(agent.track.path_nodes, agent.track.path_distance, agent.track_length, MAP_SIZE)
+        self.sectors = SectorTimes(agent.track_length, agent.config.laps, agent._me(), load_times(TIMES, self.race, "model"))
+        self.sectors.update(agent.distances, agent.state.time)
+        return obs
+
+    def step(self, action):
+        obs, reward, done, info = self.env.step(action)
+        agent, distances = self.env.agent, self.env.agent.distances.copy()
+        if info["finish_time"] > 0:  # the game may call the finish a little before our line, and the lap ends here
+            distances[self.sectors.me] = max(distances[self.sectors.me], info["race_length"])
+        self.sectors.update(distances, agent.state.time)
+        info["map"] = {
+            "view": self.view, "where": [(k.location[0], k.location[2]) for k in agent.state.karts],
+            "me": self.sectors.me, "ratings": list(self.sectors.ratings), "sector_time": self.sectors.latest,
+        }
+        return obs, reward, done, info
+
+    def _save(self):
+        if self.sectors:
+            save_times(TIMES, self.race, self.sectors.saved(), "model")
+
+    def close(self):
+        self._save()
+        self.env.close()
+
+
+class MakeWithMap:
+    def __init__(self, make):
+        self.make = make
+
+    def __call__(self):  # runs in the game's own process
+        return WithMap(self.make())
 
 
 class Window:
@@ -45,13 +93,14 @@ class Window:
         self.race_w, self.race_h = race_w, race_h
         self.width, self.height = race_w, TOP + race_h + BOTTOM
         rl.SetTraceLogLevel(rl.LOG_WARNING)
+        rl.SetConfigFlags(rl.FLAG_MSAA_4X_HINT)  # smooth lines on the map
         rl.InitWindow(self.width, self.height, title.encode())
         self.race_tex = self._texture(race_w, race_h, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
         self.view_tex = [self._texture(STK.WIDTH, STK.HEIGHT, rl.PIXELFORMAT_UNCOMPRESSED_GRAYSCALE) for _ in range(2)]  # colour is not drawn
         self.bg, self.panel = colour(rl, 18, 18, 22), colour(rl, 30, 30, 36)
         self.text, self.dim = colour(rl, 230, 230, 235), colour(rl, 140, 140, 150)
         self.accent, self.bar = colour(rl, 90, 200, 120), colour(rl, 70, 110, 200)
-        self.panel_data = None
+        self.panel_data = self.map = None
         self.status = ""
 
     def _texture(self, w, h, fmt):
@@ -165,6 +214,8 @@ class Window:
         if self.panel_data is not None:
             self.draw_inputs(self.panel_data)
             self.draw_outputs(self.panel_data)
+        if self.map:
+            draw_map(self.map["view"], self.map, self.width - PAD, TOP + PAD)
         if self.status:
             self.text_at(self.status, PAD, TOP + self.race_h - 26, 20)
         rl.EndDrawing()
@@ -194,7 +245,7 @@ def main(args):
     num_frames = ckpt["config"]["num_frames"]
 
     race_args = {"track": args.track, "kart": "tux", "reverse": False, "num_karts": args.num_karts}
-    venv = SubprocVecEnv([make_colour_env(race_args, args.scale, 4000)], start_method="spawn")
+    venv = SubprocVecEnv([MakeWithMap(make_colour_env(race_args, args.scale, 4000))], start_method="spawn")
     window = Window(STK.WIDTH * args.scale, STK.HEIGHT * args.scale, args.fps, f"tuxkart-ai: {args.track}")
     try:
         with torch.no_grad():
@@ -218,7 +269,7 @@ def main(args):
                     }
                     obs, rewards, dones, infos = venv.step(actions)
                     panel["reward"] = float(rewards[0])
-                    window.panel_data = panel
+                    window.panel_data, window.map = panel, infos[0]["map"]
                     for frame in infos[0]["frames"]:
                         window.show(frame)
                     if dones[0]:
