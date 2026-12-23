@@ -74,11 +74,11 @@ class Frames:
         return np.concatenate([np.asarray(self.parts[i][index[part == i] - starts[i]]) for i in np.unique(part)])
 
 
-def load(data_dir: Path, tracks: list) -> tuple:
-    """(frames, labels, item maps, track name per frame, from a trouble spot?) of both directions of `tracks`."""
+def load(data_dirs: list, tracks: list) -> tuple:
+    """(frames, labels, item maps, track name per frame, from a trouble spot?) of both directions of `tracks`, from every recording."""
     if set(tracks) & set(STK.HELD_OUT):
         raise ValueError("held-out tracks must not be used here")
-    folders = [data_dir / f"{t}_{d}" for t in tracks for d in ("fwd", "rev")]
+    folders = [data_dir / f"{t}_{d}" for data_dir in data_dirs for t in tracks for d in ("fwd", "rev")]
     labels = [np.load(f / "labels.npy") for f in folders]
     names = np.concatenate([[f.name[:-4]] * len(y) for f, y in zip(folders, labels)])
     maps = np.concatenate([np.load(f / "maps.npy") for f in folders])
@@ -148,7 +148,7 @@ def train(args):
     steps = args.epochs * (len(frames) // args.batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, args.lr, total_steps=steps)
     print(f"{len(frames)} training frames, {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters, {device}")
-    batches_of = MixedBatches(labels, names, args.batch_size, rng, trouble)
+    batches_of = MixedBatches(labels, names, args.batch_size, rng)
     print({g: int(n) for g, n in zip(GROUPS, np.bincount(batches_of.groups, minlength=len(GROUPS)))},
           "from trouble spots", int(trouble.sum()), flush=True)
     history = []
@@ -191,7 +191,8 @@ def train(args):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--collect", action="store_true")
-    p.add_argument("--data_dir", type=Path, default=ROOT / "data" / "road-items")
+    p.add_argument("--data_dir", type=Path, nargs="+", default=[ROOT / "data" / "road-items"],
+                   help="recordings to train on, all together; --collect writes to the first")
     p.add_argument("--frames", type=int, default=3400, help="per track and direction")
     p.add_argument("--tracks", nargs="*", default=STK.TRAIN_TRACKS, choices=STK.TRAIN_TRACKS)
     p.add_argument("--workers", type=int, default=8)
@@ -212,7 +213,7 @@ def parse_args(argv=None):
 if __name__ == "__main__":
     a = parse_args()
     if a.collect:
-        collect(a.data_dir, a.tracks, a.frames, a.workers, a.seed,
+        collect(a.data_dir[0], a.tracks, a.frames, a.workers, a.seed,
                 json.loads(a.trouble.read_text()) if a.trouble.exists() else {})
     else:
         train(a)

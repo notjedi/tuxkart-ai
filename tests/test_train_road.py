@@ -2,7 +2,7 @@
 import numpy as np
 
 from src.road import LABELS, NUM_LABELS
-from train_road import Frames, scores
+from train_road import Frames, load, scores
 
 
 def test_frames_are_read_across_files(tmp_path):
@@ -35,3 +35,19 @@ def test_scores_tell_a_good_reader_from_a_blind_one():
     assert s["banana"]["false_alarms"] == 0
     blind = scores(rng.normal(size=y.shape), y, maps)
     assert abs(blind["banana"]["auc"] - 0.5) < 0.1 and abs(blind["sharp"] - 0.5) < 0.1
+
+
+def test_recordings_are_put_together(tmp_path):
+    for name, first in (("old", 0), ("new", 100)):
+        for way in ("fwd", "rev"):
+            folder = tmp_path / name / f"lighthouse_{way}"
+            folder.mkdir(parents=True)
+            np.save(folder / "frames.npy", np.full((3, 4, 96, 144), first, np.uint8))
+            np.save(folder / "labels.npy", np.full((3, NUM_LABELS), first, np.float32))
+            np.save(folder / "maps.npy", np.full((3, 4, 24, 36), first, np.uint8))
+            if name == "new":
+                np.save(folder / "trouble.npy", np.ones(3, bool))
+    frames, labels, maps, names, trouble = load([tmp_path / "old", tmp_path / "new"], ["lighthouse"])
+    assert frames.shape[0] == len(labels) == len(maps) == len(names) == 12
+    assert set(names) == {"lighthouse"} and trouble.tolist() == [False] * 6 + [True] * 6
+    assert (frames[[0, 5, 6, 11]][:, 0, 0, 0] == [0, 0, 100, 100]).all() and (labels[6:] == 100).all()

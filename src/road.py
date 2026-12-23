@@ -349,12 +349,11 @@ def calibrate(chance: np.ndarray, there: np.ndarray) -> tuple:
     return tuple(ab.detach().tolist())
 
 
-def group_frames(labels: np.ndarray, trouble: np.ndarray = None) -> np.ndarray:
-    """Index into `GROUPS` for each frame. A frame that fits several goes to the one with the fewest frames.
-    Frames from places where a driver missed the road (`trouble`) count as sharp turns."""
+def group_frames(labels: np.ndarray) -> np.ndarray:
+    """Index into `GROUPS` for each frame. A frame that fits several goes to the one with the fewest frames."""
     of = {name: labels[:, i] for i, name in enumerate(LABELS)}
     fits = {
-        "sharp turn": (np.abs(of["right_20"]) > 0.4) | (False if trouble is None else trouble),
+        "sharp turn": np.abs(of["right_20"]) > 0.4,
         "box or nitro": (of["box_seen"] > 0) | (of["nitro_seen"] > 0),
         "banana": of["banana_seen"] > 0,
         "rival": (of["rival_seen"] > 0) & (of["rival_near"] > 0.5),  # within 20 m
@@ -374,8 +373,8 @@ class MixedBatches:
     not take over, and one with ten banana frames is not shown them over and over.
     """
 
-    def __init__(self, labels: np.ndarray, tracks: np.ndarray, batch_size: int, rng, trouble: np.ndarray = None):
-        self.rng, self.groups = rng, group_frames(labels, trouble)
+    def __init__(self, labels: np.ndarray, tracks: np.ndarray, batch_size: int, rng):
+        self.rng, self.groups = rng, group_frames(labels)
         share = np.array(list(GROUPS.values())) * (np.bincount(self.groups, minlength=len(GROUPS)) > 0)
         exact = batch_size * share / share.sum()
         self.counts = np.floor(exact).astype(int)

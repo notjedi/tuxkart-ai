@@ -26,7 +26,7 @@ def road_scores(pred, target) -> dict:
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("models", type=Path, nargs="+")
-    p.add_argument("--data_dir", type=Path, required=True)
+    p.add_argument("--data_dir", type=Path, nargs="+", required=True)
     p.add_argument("--tracks", nargs="+", default=None, help="default: the val_tracks of the first model")
     args = p.parse_args()
     device = resolve_device("auto")
