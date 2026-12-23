@@ -4,7 +4,7 @@
     python play.py --track hacienda --laps 3 --karts 8 --difficulty 2
 
 WASD or arrows: drive.  Space: fire.  Shift: drift.  N: nitro.  B: rescue (put back on the track).
-R: restart.  M: map on or off.  Esc: quit.
+R: restart.  M: map on or off.  V: other style.  H: show or hide the keys.  Esc: quit.
 
 The map shows every kart (you in red, rivals in blue) and your latest time in each tenth of the track, as in F1:
 purple is the fastest anyone has driven it (rivals and the model in demo.py too), green your own fastest, yellow slower. Times are kept
@@ -22,11 +22,13 @@ import raylib as rl
 
 from src.features import PathDistance
 from src.geometry import TrackGeometry
+from src.hud import EDGE, STYLES
 from src.minimap import TIMES, MapView, SectorTimes, draw_map, load_times, race_name, save_times
 from src.utils import STK
 
 FPS = 40  # hd manages ~50 on an M1 Pro; a target it cannot reach plays in slow motion
 MAP_SIZE = 170  # pixels, the longer side
+KEYS_SHOWN = 15  # seconds the keys stay on screen at the start
 
 
 def parse_args():
@@ -38,6 +40,7 @@ def parse_args():
     p.add_argument("--difficulty", type=int, default=1, choices=(0, 1, 2), help="AI skill")
     p.add_argument("--reverse", action="store_true", help="drive the track backwards")
     p.add_argument("--quality", default="hd", choices=("hd", "sd", "ld"))
+    p.add_argument("--style", default="tower", choices=list(STYLES), help="look of the overlay")
     p.add_argument("--fps", type=int, default=FPS, help="lower it if the race feels like slow motion")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
@@ -96,13 +99,14 @@ def run_game(args, pipe, memory_name):
             mine = distances[my_index]
             sectors = sectors or SectorTimes(length, args.laps, my_index, load_times(TIMES, race_key))
             clock += config.step_size
-            sectors.update(distances, clock)
+            sectors.update(distances, clock, [k.finish_time > 0 for k in karts])
             pipe.send({
                 "place": 1 + int((distances > mine).sum()), "karts": len(karts),
                 "lap": min(max(int(mine // length), 0) + 1, args.laps),
                 "speed": float(np.linalg.norm(me.velocity)), "item": me.powerup.type.name.lower(),
-                "finish_time": float(me.finish_time),
+                "finish_time": float(me.finish_time), "time": float(state.time),
                 "where": [(k.location[0], k.location[2]) for k in karts], "me": my_index,
+                "names": [k.name for k in karts], "distances": [float(d) for d in distances],
                 "ratings": sectors.ratings, "sector_time": sectors.latest,
             })
     except (EOFError, KeyboardInterrupt):
@@ -134,11 +138,9 @@ def main():
     texture = rl.LoadTextureFromImage(image)
     rl.UnloadImage(image)
 
-    def text(message, x, y, size):
-        rl.DrawText(message.encode(), x + 2, y + 2, size, rl.BLACK)
-        rl.DrawText(message.encode(), x, y, size, rl.WHITE)
-
-    result, show_map = None, True
+    huds = {name: style(args.width, args.height) for name, style in STYLES.items()}
+    style, result, show_map = args.style, None, True
+    keys_until = rl.GetTime() + KEYS_SHOWN
     try:
         view = pipe.recv()
         pipe.send({})
@@ -147,29 +149,31 @@ def main():
             if info["finish_time"] <= 0:
                 result = None
             elif result is None:
-                result = f"Finished {info['place']} of {info['karts']} in {info['finish_time']:.1f} s"
+                result = info  # as it was at the line: the place can change after it
 
             rl.UpdateTexture(texture, rl.ffi.from_buffer(memory.buf))
             pipe.send("restart" if rl.IsKeyPressed(rl.KEY_R) else read_keys())  # next frame, while this one is drawn
             rl.BeginDrawing()
             rl.DrawTexture(texture, 0, 0, rl.WHITE)
-            text(f"Place {info['place']}/{info['karts']}", 20, 20, 32)
-            text(f"Lap {info['lap']}/{args.laps}", 20, 60, 24)
-            text(f"Item: {info['item']}", 20, 92, 24)
-            text(f"{info['speed'] * 3.6:.0f} km/h", args.width - 160, 20, 32)
-            text("WASD or arrows drive   space fire   shift drift   N nitro   B rescue   R restart   M map   esc quit",
-                 20, args.height - 30, 20)
             show_map ^= rl.IsKeyPressed(rl.KEY_M)
+            if rl.IsKeyPressed(rl.KEY_H):
+                keys_until = 0.0 if rl.GetTime() < keys_until else float("inf")
+            if rl.IsKeyPressed(rl.KEY_V):
+                style = next(name for name in STYLES if name != style)
+            hud = huds[style]
+            hud.race(info, args.laps)
             if show_map:
-                draw_map(view, info, args.width - 20, 64)
+                draw_map(view, info, args.width - EDGE, EDGE, hud)
+            hud.keys(keys_until - rl.GetTime())  # fades in the last second
             if result:
-                text(result, args.width // 2 - 260, args.height // 2 - 60, 40)
-                text("press R to race again", args.width // 2 - 130, args.height // 2, 24)
+                hud.result(result)
             rl.EndDrawing()
         pipe.send(None)
     except (EOFError, BrokenPipeError):
         print("The game process stopped unexpectedly.")
     finally:
+        for hud in huds.values():
+            hud.close()
         rl.UnloadTexture(texture)
         rl.CloseWindow()
         game.join(timeout=5)

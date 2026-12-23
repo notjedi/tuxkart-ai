@@ -44,6 +44,17 @@ def test_nothing_counts_after_the_finish():
     assert set(times.records) == {"start"} | {str(i) for i in range(SECTORS)}
 
 
+def test_last_sector_counts_when_the_game_stops_just_before_the_line():
+    times = SectorTimes(100.0, laps=1, me=0)
+    for i in range(100):
+        times.update([i * 1.0], float(i), [False])
+    assert times.ratings[-1] is None
+    for i in range(100, 103):
+        times.update([99.2], float(i), [True])
+    assert times.ratings[-1] == RECORD
+    assert times.latest == (SECTORS - 1, pytest.approx(10.0), None)
+
+
 def test_times_are_kept_per_race(tmp_path):
     path = tmp_path / "runs" / "times.json"
     assert load_times(path, "a") == {"records": {}, "bests": {}}

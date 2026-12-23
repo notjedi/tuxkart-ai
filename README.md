@@ -6,7 +6,13 @@ each frame, and a small PPO policy drives from what it read plus a few race fact
 
 ![demo window](assets/demo_window.png)
 
-*`demo.py`: model inputs on top, the race in the middle, model outputs below.*
+*`demo.py`: model inputs on top, the race in the middle, model outputs below. The map shows every kart and how
+fast each tenth of the track was driven (purple: record, green: own best, yellow: slower). It is for us; the model
+does not get it.*
+
+| `play.py`, drive yourself | the other style (press V, or `--style cards`) |
+|---|---|
+| ![play window, timing tower](assets/play_tower.webp) | ![play window, cards](assets/play_cards.webp) |
 
 | V1.5, `hacienda` | V1.5, `scotland` reversed | V1.5, `candela_city` (never trained on) | V1.3 on the same track |
 |---|---|---|---|
@@ -275,6 +281,7 @@ The trained V1.5 models are in the repo: `models/driving-v1.5.pth` (policy) and 
 ```bash
 python demo.py --model_path models/driving-v1.5.pth --track hacienda
 python play.py --track lighthouse                     # drive a kart yourself
+python play.py --track lighthouse --difficulty 2
 ```
 
 To let openpilot steer instead, see [Openpilot](#openpilot).

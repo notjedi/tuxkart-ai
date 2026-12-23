@@ -45,9 +45,13 @@ class SectorTimes:
         self.ratings = [None] * SECTORS  # of your latest time in each sector
         self.latest = None  # (sector, seconds, seconds to the record before it, None if there was none)
 
-    def update(self, distances, time: float):
-        """`distances`: metres past the start line of every kart; `time`: seconds. Call once per step."""
-        distances = np.asarray(distances, np.float64)
+    def update(self, distances, time: float, finished=None):
+        """`distances`: metres past the start line of every kart; `time`: seconds; `finished`: whether the game says
+        each kart is done. It says so a little before our last line, and then the race stands still. Call once per step."""
+        distances = np.array(distances, np.float64)
+        if finished is not None and self.previous is not None:
+            on_last = np.asarray(finished, bool) & (self.crossed == self.last)
+            distances[on_last] = np.maximum(distances[on_last], self.last * self.sector_length)
         if self.previous is None:
             self.crossed = np.zeros(len(distances), int)  # sector lines crossed so far, the start line included
             self.entered = np.full(len(distances), np.nan)
@@ -105,8 +109,9 @@ def save_times(path: Path, race: str, times: dict, driver: str = "bests"):
     path.write_text(json.dumps(everything, indent=1))
 
 
-def draw_map(view, info, right: int, top: int):
-    """Draw the map with raylib, its top right corner at (right, top). `info`: where, me, ratings, sector_time."""
+def draw_map(view, info, right: int, top: int, hud=None):
+    """Draw the map with raylib, its top right corner at (right, top). `info`: where, me, ratings, sector_time.
+    `hud`: one of `src.hud.STYLES`, for its panel, font and a legend."""
     import raylib as rl
 
     def colour(r, g, b, a=255):
@@ -116,11 +121,15 @@ def draw_map(view, info, right: int, top: int):
         return rl.ffi.new("Vector2 *", [left + point[0], top + point[1]])[0]
 
     width, height = (int(side) for side in view.size)
-    left, dark = right - width, colour(12, 14, 20)
+    wide = max(width, hud.MAP_WIDTH) if hud else width  # of the panel; the map sits in its middle
+    left, dark = right - (wide + width) // 2, colour(12, 14, 20)
     paint = {RECORD: colour(186, 85, 255), BEST: colour(62, 214, 120), SLOWER: colour(255, 209, 71),
              None: colour(205, 210, 220)}
-    panel = rl.ffi.new("Rectangle *", [left, top, width, height])[0]
-    rl.DrawRectangleRounded(panel, 0.12, 8, colour(12, 14, 20, 110))
+    if hud:
+        hud.panel(right - wide, top, wide, height + hud.MAP_TEXT)
+    else:
+        panel = rl.ffi.new("Rectangle *", [left, top, width, height])[0]
+        rl.DrawRectangleRounded(panel, 0.12, 8, colour(12, 14, 20, 110))
     for thick, pick in ((6.5, lambda s: dark), (3.5, lambda s: paint[info["ratings"][s]])):
         for (start, end), sector in zip(view.lines, view.sectors):
             rl.DrawLineEx(at(start), at(end), thick, pick(sector))
@@ -132,9 +141,14 @@ def draw_map(view, info, right: int, top: int):
         rl.DrawCircleV(at(where[kart]), 7 if mine else 5, rl.WHITE if mine else dark)
         rl.DrawCircleV(at(where[kart]), 5 if mine else 3.5, colour(235, 50, 50) if mine else colour(70, 160, 255))
 
+    if hud:
+        hud.legend(paint, right, top + height + 4)
     if info["sector_time"]:
         sector, seconds, gap = info["sector_time"]
         line = f"S{sector + 1}  {seconds:.2f}" + (f"  {gap:+.2f}" if gap is not None else "")
+        if hud:
+            hud.text(line, right - 12, top + height + 27, 20, paint[info["ratings"][sector]], "right")
+            return
         x, y = right - rl.MeasureText(line.encode(), 20), top + height + 8
         rl.DrawText(line.encode(), x + 1, y + 1, 20, rl.BLACK)
         rl.DrawText(line.encode(), x, y, 20, paint[info["ratings"][sector]])

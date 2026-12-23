@@ -56,10 +56,8 @@ class WithMap(gym.Wrapper):
 
     def step(self, action):
         obs, reward, done, info = self.env.step(action)
-        agent, distances = self.env.agent, self.env.agent.distances.copy()
-        if info["finish_time"] > 0:  # the game may call the finish a little before our line, and the lap ends here
-            distances[self.sectors.me] = max(distances[self.sectors.me], info["race_length"])
-        self.sectors.update(distances, agent.state.time)
+        agent = self.env.agent
+        self.sectors.update(agent.distances, agent.state.time, [k.finish_time > 0 for k in agent.state.karts])
         info["map"] = {
             "view": self.view, "where": [(k.location[0], k.location[2]) for k in agent.state.karts],
             "me": self.sectors.me, "ratings": list(self.sectors.ratings), "sector_time": self.sectors.latest,
