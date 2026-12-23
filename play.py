@@ -25,7 +25,7 @@ import raylib as rl
 
 from src.features import PathDistance
 from src.geometry import TrackGeometry
-from src.hud import EDGE, STYLES
+from src.hud import EDGE, STYLES, LapTimes
 from src.minimap import TIMES, MapView, SectorTimes, draw_map, load_times, race_name, save_times
 from src.utils import STK
 
@@ -85,13 +85,14 @@ def run_game(args, pipe, memory_name):
     path_ends = np.asarray(track.path_distance, np.float64).reshape(-1, 2)
     tracker = PathDistance(geometry, path_ends, length)
     race_key = race_name(args.track, args.reverse, args.difficulty)
-    sectors, clock = None, 0.0
+    sectors, clock, lap_times = None, 0.0, LapTimes(length, args.laps)
     pipe.send(MapView(track.path_nodes, path_ends, length, MAP_SIZE))
     try:
         while (keys := pipe.recv()) is not None:
             if keys == "restart":
                 race.restart()
                 tracker, keys = PathDistance(geometry, path_ends, length), {}
+                lap_times.restart()
                 if sectors:
                     save_times(TIMES, race_key, sectors.saved())
                     sectors.restart()
@@ -106,7 +107,8 @@ def run_game(args, pipe, memory_name):
             mine = distances[my_index]
             sectors = sectors or SectorTimes(length, args.laps, my_index, load_times(TIMES, race_key))
             clock += config.step_size
-            sectors.update(distances, clock, [k.finish_time > 0 for k in karts])
+            finish_times = [float(k.finish_time) for k in karts]
+            sectors.update(distances, clock, [t > 0 for t in finish_times])
             pipe.send({
                 "place": 1 + int((distances > mine).sum()), "karts": len(karts),
                 "lap": min(max(int(mine // length), 0) + 1, args.laps),
@@ -114,6 +116,8 @@ def run_game(args, pipe, memory_name):
                 "finish_time": float(me.finish_time), "time": float(state.time),
                 "where": [(k.location[0], k.location[2]) for k in karts], "me": my_index,
                 "names": [k.name for k in karts], "distances": [float(d) for d in distances],
+                "race_length": args.laps * length, "finish_times": finish_times,
+                "shown_times": lap_times.update(distances, float(state.time), finish_times),
                 "ratings": sectors.ratings, "sector_time": sectors.latest,
             })
     except (EOFError, KeyboardInterrupt):

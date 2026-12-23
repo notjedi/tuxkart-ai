@@ -30,6 +30,35 @@ def clock(seconds: float) -> str:
     return f"{tenths // 600}:{tenths // 10 % 60:02d}.{tenths % 10}"
 
 
+class LapTimes:
+    """Which time to show for each kart instead of its gap: how long its race took once it has finished, and
+    before that every lap it completes, for `SECONDS`."""
+
+    SECONDS = 5.0
+
+    def __init__(self, track_length: float, laps: int):
+        self.length, self.laps = track_length, laps
+        self.restart()
+
+    def restart(self):
+        self.done = None  # laps each kart has completed
+        self.since, self.latest = {}, {}  # by kart: when its current lap began, and its last lap (end, seconds)
+
+    def update(self, distances, time: float, finish_times) -> list:
+        """Seconds to show for each kart, None = its gap. `distances`: metres past the start line."""
+        done = [min(max(int(d // self.length), 0), self.laps) for d in distances]
+        self.done = self.done or done
+        for kart, laps in enumerate(done):
+            if laps > self.done[kart]:  # never counted twice, also when a kart rolls back over the line
+                self.latest[kart] = (time, time - self.since.get(kart, 0.0))
+                self.since[kart], self.done[kart] = time, laps
+        shown = []
+        for kart, finish in enumerate(finish_times):
+            end, seconds = self.latest.get(kart, (-self.SECONDS, None))
+            shown.append(finish if finish > 0 else seconds if time - end < self.SECONDS else None)
+        return shown
+
+
 class Cards:
     """Rounded cards in the corners. Needs an open raylib window."""
 
@@ -136,7 +165,8 @@ class Cards:
 
 class Tower(Cards):
     """Square and flat, like the timing tower of a race on TV: every kart in order, with its gap in metres
-    to the kart ahead (interval), to the leader, or both. The leader's row says which."""
+    to the kart ahead (interval), to the leader, or both. The leader's row says which. A time takes the place of
+    the gap when a kart finishes, and for a few seconds after each lap (see `LapTimes`)."""
 
     ROW = 27
     GAPS = (("INTERVAL",), ("LEADER",), ("INTERVAL", "LEADER"))
@@ -160,7 +190,10 @@ class Tower(Cards):
         self.text(clock(info["finish_time"] if info["finish_time"] > 0 else info["time"]), x + wide - 10, y + 7, 18,
                   WHITE, "right")
         y += 32
-        order = sorted(range(info["karts"]), key=lambda k: -info["distances"][k])
+        finish, times = info["finish_times"], info["shown_times"]
+        # karts roll on after the line: there the time decides, and gaps are to the line
+        distances = [min(d, info["race_length"]) if finish[k] > 0 else d for k, d in enumerate(info["distances"])]
+        order = sorted(range(info["karts"]), key=lambda k: (finish[k] <= 0, finish[k], -distances[k]))
         for place, kart in enumerate(order, 1):
             mine = kart == info["me"]
             ink = colour(16, 18, 24) if mine else WHITE
@@ -168,13 +201,17 @@ class Tower(Cards):
             self.panel(x, y, 4, self.ROW, RED if mine else BLUE)
             self.text(str(place), x + 30, y + 5, 17, ink, "right")
             self.text("YOU" if mine else info["names"][kart].split()[0][:10].upper(), x + 44, y + 5, 17, ink)
+            if times[kart] is not None:
+                self.text(clock(times[kart]), x + wide - 10, y + 5, 16, ink, "right")
+                y += self.ROW
+                continue
             for i, column in enumerate(reversed(columns)):
                 right = x + wide - 10 - 82 * i
                 if place == 1:
                     self.text(column, right, y + 7, 13, ink if mine else DIM, "right")
                     continue
                 other = order[0] if column == "LEADER" else order[place - 2]
-                gap = info["distances"][other] - info["distances"][kart]
+                gap = distances[other] - distances[kart]
                 self.text(f"+{gap:.0f} m", right, y + 5, 16, ink, "right")
             y += self.ROW
         self.item(info["item"], y + 8)
