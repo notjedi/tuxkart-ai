@@ -28,7 +28,7 @@ from src.utils import STK
 
 FPS = 40  # hd manages ~50 on an M1 Pro; a target it cannot reach plays in slow motion
 MAP_SIZE = 170  # pixels, the longer side
-KEYS_SHOWN = 15  # seconds the keys stay on screen at the start
+KEYS_SHOWN = 5  # seconds the keys stay on screen after a race starts
 
 
 def parse_args():
@@ -140,7 +140,7 @@ def main():
 
     huds = {name: style(args.width, args.height) for name, style in STYLES.items()}
     style, result, show_map = args.style, None, True
-    keys_until = rl.GetTime() + KEYS_SHOWN
+    keys_until = None  # set by the first picture: loading the track takes a while
     try:
         view = pipe.recv()
         pipe.send({})
@@ -152,7 +152,10 @@ def main():
                 result = info  # as it was at the line: the place can change after it
 
             rl.UpdateTexture(texture, rl.ffi.from_buffer(memory.buf))
-            pipe.send("restart" if rl.IsKeyPressed(rl.KEY_R) else read_keys())  # next frame, while this one is drawn
+            restart = rl.IsKeyPressed(rl.KEY_R)
+            if keys_until is None or restart:
+                keys_until = max(keys_until or 0.0, rl.GetTime() + KEYS_SHOWN)
+            pipe.send("restart" if restart else read_keys())  # next frame, while this one is drawn
             rl.BeginDrawing()
             rl.DrawTexture(texture, 0, 0, rl.WHITE)
             show_map ^= rl.IsKeyPressed(rl.KEY_M)
