@@ -1,7 +1,7 @@
 """Let comma.ai's openpilot, a driving model for real cars, steer the kart.
 
-It was never trained on this game and does not finish a lap; see "Openpilot" in the README. It only
-steers: speed is held at --speed. The kart is alone on the track.
+It was never trained on this game; see "Openpilot" in the README. It only steers:
+speed is held at --speed. The kart is alone on the track.
 
     python demo_openpilot.py --track snowtuxpeak                  # live window
     python demo_openpilot.py --track snowtuxpeak --video out.mp4  # no window, writes a video
@@ -25,7 +25,7 @@ FPS = 1 / STK.STEP_SIZE  # pictures per second of game time
 WIDTH, HEIGHT = 1600, 900  # rendered this large because the narrow view zooms in
 CANVAS = (1024, 832)
 WARMUP_STEPS = 10
-OFF_ROAD_SECONDS, STUCK_SECONDS = 2.25, 9.0
+OFF_ROAD_SECONDS, STUCK_SECONDS = 6.75, 9.0  # the same rules as in training, src/env.py
 MAX_SECONDS = 270.0
 
 
@@ -36,6 +36,7 @@ def parse_args(argv=None):
     p.add_argument("--speed", type=float, default=6.0, help="m/s to hold; a normal race is about 20")
     p.add_argument("--slow", type=int, default=3,
                    help="how many times slower openpilot sees the game: sharp bends then look more like a car's")
+    p.add_argument("--look_ahead", type=float, default=5.0, help="metres ahead on openpilot's path to steer for")
     p.add_argument("--video", type=Path, default=None, help="write an mp4 here instead of opening a window")
     return p.parse_args(argv)
 
@@ -139,7 +140,7 @@ def drive(args, show) -> str:
             view, speed = View(player), float(np.linalg.norm(kart.velocity))
             rgb = np.asarray(race.render_data[0].image)
             answer = model(rgb, view.camera, view.turn)
-            curvature = path_curvature(answer["path"], view.kart, max(5.0, 0.5 * speed))
+            curvature = path_curvature(answer["path"], view.kart, max(args.look_ahead, 0.5 * speed))
             wheels = np.arctan(curvature * kart.wheel_base) / max(kart.max_steer_angle, 1e-3)
             action.steer = float(np.clip(wheels, -1, 1))
             action.acceleration = float(speed < args.speed)

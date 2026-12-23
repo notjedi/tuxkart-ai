@@ -317,12 +317,12 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 ## Openpilot
 
 [openpilot](https://github.com/commaai/openpilot) is comma.ai's driving model for real cars. `demo_openpilot.py`
-lets it steer the kart, as an experiment: it has never seen this game, and **it does not finish a lap**.
+lets it steer the kart, as an experiment: it has never seen this game.
 
 ![openpilot steering the kart on snowtuxpeak](assets/openpilot_snowtuxpeak.webp)
 
-*Twice game speed: 59% of `snowtuxpeak`, its best track, then off the road. Green is the path it plans, red is where it
-thinks the road ends. Below: the two camera views it gets.*
+*The whole drive at three times game speed: 78% of a lap on `snowtuxpeak`, its best track. Green is the path it plans, red
+is where it thinks the road ends. Below: the two camera views it gets.*
 
 ### Set it up
 
@@ -332,8 +332,8 @@ After the normal [install](#install), from the repo's folder:
 pip install -r requirements-openpilot.txt
 # the driving model of openpilot 1.0.1 (70 MB, MIT licence)
 curl -fL -o models/openpilot.onnx https://media.githubusercontent.com/media/commaai/openpilot/104c687d8e2f854fd5d6c0e219bff2ef0ca56561/openpilot/selfdrive/modeld/models/driving_supercombo.onnx
-python demo_openpilot.py --track snowtuxpeak                    # live window
-python demo_openpilot.py --track snowtuxpeak --video out.mp4    # no window, writes a video
+python demo_openpilot.py --track snowtuxpeak --speed 5                    # live window, the drive above
+python demo_openpilot.py --track snowtuxpeak --speed 5 --video out.mp4    # no window, writes a video
 ```
 
 It runs on the CPU. On an M1 Pro the window plays at a bit under half the game's speed, because the model has to
@@ -343,13 +343,15 @@ run three times per picture.
 
 - **Eyes**: the game's camera sits about 1.2 m up, like openpilot's. `src/openpilot.py` cuts its narrow and wide
   view out of the game frame, turned to look along the kart.
-- **Steering**: the kart follows the path openpilot plans, 5 m ahead. It is alone on the track and held at 6 m/s (22 km/h).
+- **Steering**: the kart follows the path openpilot plans, 5 m ahead (`--look_ahead`). It is alone on the track and held at
+  6 m/s, 22 km/h (`--speed`).
 - **Slow motion**: openpilot sees the game 3 times slower (`--slow`). It turns as gently as a car should, and
   kart bends are much tighter; slowed down, they look more like road bends.
 
 ### How well it does
 
 One lap on each of the 20 tracks, over after 2.25 s off the road. Only 4 of them were used to pick the settings.
+The video is a later run: speed picked for that track, and 6.75 s allowed off the road, as in training.
 
 | Steering | Tracks | Finished | Average share of the lap |
 |---|---|---|---|
