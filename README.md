@@ -277,6 +277,8 @@ python demo.py --model_path models/driving-v1.5.pth --track hacienda
 python play.py --track lighthouse                     # drive a kart yourself
 ```
 
+To let openpilot steer instead, see [Openpilot](#openpilot).
+
 ### Test
 
 ```bash
@@ -312,6 +314,56 @@ another `--out`, and pass it to `train.py` as `--encoder_path`, to keep both.
 A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, commit),
 `episodes.jsonl`, `updates.jsonl`, `evals.jsonl`, `final.jsonl`, `videos/`, `tb/` and checkpoints.
 
+## Openpilot
+
+[openpilot](https://github.com/commaai/openpilot) is comma.ai's driving model for real cars. `demo_openpilot.py`
+lets it steer the kart, as an experiment: it has never seen this game, and **it does not finish a lap**.
+
+![openpilot steering the kart on snowtuxpeak](assets/openpilot_snowtuxpeak.webp)
+
+*Twice game speed: 59% of `snowtuxpeak`, its best track, then off the road. Green is the path it plans, red is where it
+thinks the road ends. Below: the two camera views it gets.*
+
+### Set it up
+
+After the normal [install](#install), from the repo's folder:
+
+```bash
+pip install -r requirements-openpilot.txt
+# the driving model of openpilot 1.0.1 (70 MB, MIT licence)
+curl -fL -o models/openpilot.onnx https://media.githubusercontent.com/media/commaai/openpilot/104c687d8e2f854fd5d6c0e219bff2ef0ca56561/openpilot/selfdrive/modeld/models/driving_supercombo.onnx
+python demo_openpilot.py --track snowtuxpeak                    # live window
+python demo_openpilot.py --track snowtuxpeak --video out.mp4    # no window, writes a video
+```
+
+It runs on the CPU. On an M1 Pro the window plays at a bit under half the game's speed, because the model has to
+run three times per picture.
+
+### How it is connected
+
+- **Eyes**: the game's camera sits about 1.2 m up, like openpilot's. `src/openpilot.py` cuts its narrow and wide
+  view out of the game frame, turned to look along the kart.
+- **Steering**: the kart follows the path openpilot plans, 5 m ahead. It is alone on the track and held at 6 m/s (22 km/h).
+- **Slow motion**: openpilot sees the game 3 times slower (`--slow`). It turns as gently as a car should, and
+  kart bends are much tighter; slowed down, they look more like road bends.
+
+### How well it does
+
+One lap on each of the 20 tracks, over after 2.25 s off the road. Only 4 of them were used to pick the settings.
+
+| Steering | Tracks | Finished | Average share of the lap |
+|---|---|---|---|
+| none, straight on | 4 | 0 | 4% |
+| openpilot | 20 | 0 | 13% (11% on the 16 tracks not used for settings) |
+| the true middle of the road, same steering code | 4 | 4 | 100% |
+
+- It does see the road: while the game's AI drove, its planned path pointed the right way in 91% of the
+  frames in a bend.
+- It fails because it plans turns too gently, thinks the kart is slower than it is, and does not
+  recover once it has drifted wide.
+- The first and last row drove at 8 m/s, openpilot at 6.
+- These runs were on a Linux box. Runs differ by a few percent of a lap between machines.
+
 ## Layout
 
 | Path | What |
@@ -322,6 +374,7 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 | `src/checkpoint.py`, `src/device.py`, `src/runlog.py` | loading models, picking a device, run logs |
 | `eval.py`, `compare.py`, `src/evaluate.py` | score a model, compare runs |
 | `demo.py`, `play.py`, `bench.py` | watch the model, drive yourself, measure speed |
+| `demo_openpilot.py`, `src/openpilot.py`, `requirements-openpilot.txt` | openpilot steering the kart |
 | `models/`, `data/`, `runs/` | encoders and policies, encoder training frames, one folder per run (in git: only the two V1.5 models) |
 
 ## TODO:
@@ -389,6 +442,7 @@ A run keeps everything in `runs/<name>/`: `config.json` (arguments, reward, comm
 - https://costa.sh/blog-understanding-why-there-isn't-a-log-probability-in-trpo-and-ppo's-objective.html
 - https://www.reddit.com/r/reinforcementlearning/comments/s18hjr/help_understanding_ppo_algorithm/
 - https://github.com/dalmia/David-Silver-Reinforcement-learning
+- https://github.com/commaai/openpilot
 
 
 - https://stats.stackexchange.com/questions/394582/why-is-binary-cross-entropy-or-log-loss-used-in-autoencoders-for-non-binary-da

@@ -1,0 +1,3 @@
+# Only for demo_openpilot.py, on top of requirements.txt. Newer OpenCV needs numpy 2.
+onnxruntime==1.23.2
+opencv-python-headless==4.11.0.86
