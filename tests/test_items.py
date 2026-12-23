@@ -44,6 +44,11 @@ def test_a_shot_that_misses_earns_nothing():
     assert Scene().shoot().step(n=100).total == 0
 
 
+def test_only_items_we_can_judge_count_as_shots():
+    for item, shots in ((BOWLING, 1), (2, 1), (PARACHUTE_ITEM, 1), (10, 1), (5, 0), (7, 0), (1, 0), (4, 0)):
+        assert Scene().shoot(item).step(n=5).detector.shots == shots  # not plunger, swatter, gum, zipper
+
+
 def test_a_crash_we_did_not_cause_earns_nothing():
     assert Scene().step(n=10).step(blown_up=True, n=30).total == 0
     assert Scene().shoot().step(n=100).step(blown_up=True, n=30).total == 0  # long after the shot

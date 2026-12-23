@@ -24,3 +24,11 @@ def test_eval_runs_an_episode(tmp_path, capsys):
     laps = read_rows(tmp_path / "out" / "final.jsonl")
     assert sorted((r["track"], r["split"]) for r in laps) == [("lighthouse", "train")] * 2 + [("xr591", "held_out")] * 2
     assert laps[0]["step"] == 7 and (tmp_path / "out" / "videos" / "final_xr591.mp4").stat().st_size > 1000
+
+
+def test_the_best_model_is_picked_by_places_once_all_laps_are_finished():
+    from train import checkpoint_score
+
+    lap = lambda place, finished=True, split="train": dict(split=split, finished=finished, progress=1.0 if finished else 0.5, place=place)
+    assert checkpoint_score([lap(1)]) > checkpoint_score([lap(3)]) > checkpoint_score([lap(5)]) > checkpoint_score([lap(1, False)])
+    assert checkpoint_score([lap(3), lap(1, split="held_out")]) == checkpoint_score([lap(3)])

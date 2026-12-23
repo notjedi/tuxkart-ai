@@ -27,7 +27,7 @@ from src.features import (
     progress_term,
 )
 from src.geometry import TrackGeometry
-from src.items import ItemEvents, kind_of, rival_ahead
+from src.items import BoxRows, ItemEvents, NitroTank, kind_of, rival_ahead
 from src.starts import choose, find_places, go
 from src.utils import STK
 
@@ -62,6 +62,7 @@ class STKAgent:
         practice drives. None = always the grid
     """
 
+    COUNTED = ("missed_boxes", "shots", "air_rescues")
     BIRD_JUMP = 20.0  # metres in one sim step: only the rescue bird does that
     BIRD_LANDS = 17  # sim steps from that jump until the kart is free: the bird holds it for 16
 
@@ -89,10 +90,14 @@ class STKAgent:
         self.starts, self.places = starts or {"grid": 1.0}, {}
         self.start = "grid"
         self.buttons, self.events = Buttons(), ItemEvents()
-        self.happened = set()
+        self.happened, self.counts = set(), dict.fromkeys(self.COUNTED, 0)
+        self.tank, self.burning, self.empty_nitro = NitroTank(STK.STEP_SIZE), False, False
+        self.rows = None
+        self.air_rescue = False
         self.carried = 0  # sim steps until a kart the bird moved far away is down again
         self.last_on_track = None  # metres along the track where the kart last was on the road
         self.last_location = None
+        self.on_track = True
         self.hits = HitDetector()
         self.new_hits = 0
         self.broken = False  # the game lost a kart: its position is not a number any more
@@ -106,10 +111,12 @@ class STKAgent:
             self.race = None
 
     def _set_action(self, action):
-        controls = action_to_controls(action)
+        controls, rescues = action_to_controls(action), self.buttons.rescues
         speed = float(np.linalg.norm(self.state.players[0].kart.velocity)) if self.state.players else 0.0
         controls["drift"], controls["rescue"] = self.buttons.press(
             controls["drift"], controls["steer"] != 0, controls["rescue"], speed)
+        # over a cliff the bird is right; above the road the kart would have landed
+        self.air_rescue = bool(self.buttons.rescues > rescues and self.state.players[0].kart.jumping and self.on_track)
         for name, value in controls.items():
             setattr(self.action, name, value)
 
@@ -163,14 +170,26 @@ class STKAgent:
         karts = self.state.karts
         self.distances = self.tracker.update([k.location for k in karts], **bird)
         here = karts[me]
-        if self.last_on_track is None or not bird and self.geometry.query(np.asarray(here.location), np.asarray(here.front)).on_track:
+        self.on_track = self.geometry.query(np.asarray(here.location), np.asarray(here.front)).on_track
+        if self.last_on_track is None or not bird and self.on_track:
             self.last_on_track = float(self.distances[me])
         self.happened = self.events.update(self.state.items, here.location, me, [int(k.attachment.type) for k in karts])
         nose = np.asarray(karts[me].front, np.float64) - np.asarray(karts[me].location, np.float64)
+        pickups, shots = self.hits.pickups, self.hits.shots
         self.new_hits = self.hits.update(
             me, bool(self.action.fire), [int(k.powerup.type) for k in karts], [int(k.attachment.type) for k in karts],
             [k.velocity for k in karts], [k.location for k in karts], nose / max(np.linalg.norm(nose), 1e-8),
         )
+
+        missed = self.rows is not None and self.rows.update(
+            float(self.distances[me]), [k.location for k in karts], me, int(here.powerup.type) != 0,
+            self.hits.pickups > pickups, bool(bird) or self.buttons.rescuing)
+        for name, now in zip(self.COUNTED, (missed, self.hits.shots > shots, self.air_rescue)):
+            if now:
+                self.happened.add(name)
+                self.counts[name] += 1
+        self.air_rescue = False
+        self.burning, self.empty_nitro = self.tank.update(self.events.cans, bool(self.action.nitro))
 
     def _me(self) -> int:
         return [k.id for k in self.state.karts].index(self.state.players[0].kart.id)
@@ -205,25 +224,44 @@ class STKAgent:
             warmup = 5
         self.tracker = PathDistance(self.geometry, self._path_ends, self.track_length, self._me() if self.practice else None)
         for _ in range(warmup):
-            self.hits, self.events = HitDetector(), ItemEvents()  # nothing before the first decision counts
+            self._forget()  # nothing before the first decision counts
             self._advance()
             if self.broken:
                 return
+        if self.rows is None:
+            self.rows = BoxRows(self.find_boxes(), self.track_length)
+        self.rows.reset()
+
+    def _forget(self):
+        self.hits, self.events, self.tank = HitDetector(), ItemEvents(), NitroTank(self.config.step_size)
+        self.counts = dict.fromkeys(self.COUNTED, 0)
 
     def find_items(self) -> dict:
         """Boxes, nitro and bananas on the road, each as a list of (metres along the track, side -1 to 1)."""
-        places, nodes = {"box": [], "nitro": [], "banana": []}, self.geometry.path_nodes
+        places = {"box": [], "nitro": [], "banana": []}
         for item in self.state.items:
-            kind, at = kind_of(item), np.asarray(item.location, np.float64)
-            pose = self.geometry.query(at, at + 1.0)
-            start, end = nodes[pose.segment]
-            t = float(np.clip((at - start) @ (end - start) / max((end - start) @ (end - start), 1e-9), 0, 1))
-            if kind and pose.on_track and abs(at[1] - (start + t * (end - start))[1]) < 3:
-                along = self._path_ends[pose.segment, 0] + t * np.ptp(self._path_ends[pose.segment])
-                side = -pose.offset / max(pose.half_width, 1e-6)
-                if np.linalg.norm(self._spot(along - 7.5, side)[0] - at) < 12:  # else the path jumps here
-                    places[kind].append((along, side))
+            spot = self._on_road(item)
+            if spot is not None:
+                places[kind_of(item)].append(spot)
         return places
+
+    def find_boxes(self) -> list:
+        """(metres along the track, location) of every box on the road."""
+        spots = [(self._on_road(i), i.location) for i in self.state.items if kind_of(i) == "box"]
+        return [(spot[0], tuple(where)) for spot, where in spots if spot is not None]
+
+    def _on_road(self, item):
+        """(metres along the track, side -1 to 1) of an item, or None if it is not on the road."""
+        at = np.asarray(item.location, np.float64)
+        pose = self.geometry.query(at, at + 1.0)
+        start, end = self.geometry.path_nodes[pose.segment]
+        t = float(np.clip((at - start) @ (end - start) / max((end - start) @ (end - start), 1e-9), 0, 1))
+        if kind_of(item) and pose.on_track and abs(at[1] - (start + t * (end - start))[1]) < 3:
+            along = self._path_ends[pose.segment, 0] + t * np.ptp(self._path_ends[pose.segment])
+            side = -pose.offset / max(pose.half_width, 1e-6)
+            if np.linalg.norm(self._spot(along - 7.5, side)[0] - at) < 12:  # else the path jumps here
+                return along, side
+        return None
 
     def _spot(self, distance: float, side: float) -> tuple:
         """(position, direction) `distance` metres along the track, `side` (-1 to 1) across it."""
@@ -273,7 +311,7 @@ class STKAgent:
             np.asarray(self.track.path_nodes), np.asarray(self.track.path_width)
         )
         self._path_ends = np.asarray(self.track.path_distance, np.float64).reshape(-1, 2)
-        self.places = {}
+        self.places, self.rows = {}, None
         if any(share > 0 for kind, share in self.starts.items() if kind != "grid"):
             self.race.step(self.action)
             self.state.update()
@@ -309,11 +347,15 @@ class STKAgent:
             "practice": self.practice,
             "start": self.start,
             "hits": self.new_hits,
-            "items": {**{k: int(getattr(self.hits, k)) for k in ("pickups", "uses", "hits")}, **self.events.counts},
+            "items": {**{k: int(getattr(self.hits, k)) for k in ("pickups", "uses", "hits")}, **self.events.counts,
+                      **self.counts, "long_drifts": self.buttons.long_drifts},
             "happened": self.happened,
             "drifts": self.buttons.drifts,
             "rescues": self.buttons.rescues,
             "rescuing": self.buttons.rescuing or self.carried > 0,
+            "boost": self.buttons.boost,
+            "burning": self.burning,
+            "empty_nitro": self.empty_nitro,
             "drift_time": self.buttons.drift_steps * self.config.step_size,
             "powerup": int(kart.powerup.type),
             "powerup_count": int(kart.powerup.num),
@@ -393,8 +435,8 @@ class STKReward(gym.Wrapper):
 
     The reward says "get round fast and beat the others": metres driven minus a time cost,
     places won or lost, a finish bonus by place, and a bonus when an item we fired really hits a
-    rival or our bomb ends up on one. Buttons (drift, nitro, fire) earn nothing by themselves; taking boxes and
-    nitro earns a little at first (`pickup_bonus` fades it out). Track geometry is used here for scoring only;
+    rival or our bomb ends up on one. Firing costs a little, so only a hit is worth it. Taking boxes and nitro,
+    burning nitro and drifts that end in a boost earn a little; pressing the buttons for nothing does not. Track geometry is used here for scoring only;
     the policy never sees it.
 
     Counters are in sim steps (SkipFrame wraps this, so 2 sim steps = 1 decision).
@@ -407,11 +449,18 @@ class STKReward(gym.Wrapper):
     PLACE = 1.0  # per place won (or lost)
     FINISH = 10.0
     PODIUM = {1: 10.0, 2: 6.0, 3: 3.0}  # on top of FINISH
-    HIT = 2.0  # an item we fired blew up a rival (or gave it a parachute / anvil)
+    HIT = 2.3  # an item we fired blew up a rival (or gave it a parachute / anvil): 2 after paying for the shot
+    SHOT = -0.3  # cake, bowling ball, parachute or anvil fired
     PASS_BOMB = 2.0  # our bomb went over to a rival
-    BANANA = -0.5  # also gum
-    BOX = 0.3  # times `pickup_bonus`, like NITRO
-    NITRO = 0.2
+    BANANA = -1.0  # also gum
+    BOX = 0.6
+    MISSED_BOX = -0.2  # per row of boxes driven past, see `BoxRows`
+    NITRO = 0.4
+    BURN = 0.009  # per sim step in which nitro burns: 0.2 for a small can
+    EMPTY_NITRO = -0.002  # per sim step of pressing it on an empty tank
+    BOOST = {1: 0.2, 2: 0.7}  # a drift that ends with the short or the long boost
+    BOOST_METRES = 8.0  # of new ground during that drift: circles do not count
+    AIR_RESCUE = -1.0  # calling the bird in the air above the road
     OFF_TRACK = -0.03
     BACKWARDS = -0.05
     EARLY_END = -5.0
@@ -432,7 +481,6 @@ class STKReward(gym.Wrapper):
     def __init__(self, env: STKEnv, max_steps: int = 4000):
         super().__init__(env)
         self.max_steps = max_steps
-        self.pickup_bonus = 1.0
         self._reset_counters()
 
     def _reset_counters(self):
@@ -449,9 +497,7 @@ class STKReward(gym.Wrapper):
         self.off_track_steps = 0
         self.action_counts = np.zeros(7)
         self.pickups = self.rescues_before = 0
-
-    def set_pickup_bonus(self, share: float):
-        self.pickup_bonus = float(share)
+        self.drift_from = None  # furthest point when the current drift began
 
     def reset(self, **kwargs):
         self._reset_counters()
@@ -484,11 +530,20 @@ class STKReward(gym.Wrapper):
             parts["pass_bomb"] = self.PASS_BOMB
         if "bananas" in info["happened"]:
             parts["banana"] = self.BANANA
-        if self.pickup_bonus > 0:
-            if info["items"]["pickups"] > self.pickups:
-                parts["box"] = self.BOX * self.pickup_bonus
-            if "nitro" in info["happened"]:
-                parts["nitro"] = self.NITRO * self.pickup_bonus
+        if info["items"]["pickups"] > self.pickups:
+            parts["box"] = self.BOX
+        for name, value in (("missed_boxes", self.MISSED_BOX), ("nitro", self.NITRO), ("shots", self.SHOT),
+                            ("air_rescues", self.AIR_RESCUE)):
+            if name in info["happened"]:
+                parts[name] = value
+        if info["burning"]:
+            parts["burn"] = self.BURN
+        if info["empty_nitro"]:
+            parts["empty_nitro"] = self.EMPTY_NITRO
+        if info["boost"] and info["on_track"] and self.furthest - self.drift_from >= self.BOOST_METRES:
+            parts["boost"] = self.BOOST[info["boost"]]
+        if info["drift_time"] == 0 or self.drift_from is None:
+            self.drift_from = self.furthest
         self.pickups = info["items"]["pickups"]
 
         if info["rescuing"]:  # costs time and ground; the way there is not the kart's doing
